@@ -14,9 +14,11 @@
 
 ## 🌐 Quick Browser Links
 
+* **Public Online Website (Vercel + Cloudflare Tunnel):** [https://audixa-jet.vercel.app](https://audixa-jet.vercel.app)  
+  *(Active whenever the host Windows laptop is awake, online, and running the isolated port `5001` demo backend + Cloudflare Quick Tunnel.)*
 * **Local Offline Application (College Viva Ready):** [http://127.0.0.1:5000](http://127.0.0.1:5000)
 * **GitHub Repository:** [https://github.com/dakshvrajput007mv-create/Audixa](https://github.com/dakshvrajput007mv-create/Audixa)
-* **Cloud Deployment Guide (Render + Vercel):** [DEPLOYMENT.md](./DEPLOYMENT.md)
+* **Automated Startup & Deployment Guide:** [DEPLOYMENT.md](./DEPLOYMENT.md)
 
 ---
 
@@ -115,12 +117,13 @@ Latest verified result: **36 passed** (`0 failed`). See [docs/TEST_RESULTS.md](.
 
 ---
 
-## ☁️ Production Deployment (Render + Vercel)
+## ☁️ Automated Public Demo & Deployment (Vercel + Cloudflare Tunnel)
 
-Full step-by-step setup, minimum hardware specs (`Render Standard` 2 GB RAM + 5 GB persistent `/data` disk), security architecture, and CORS wiring are documented in **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
+Audixa hosts its static UI at **[https://audixa-jet.vercel.app](https://audixa-jet.vercel.app)** on Vercel Hobby while streaming real Faster-Whisper `small` CPU `int8` inference over HTTPS from the Windows laptop (`127.0.0.1:5001` Waitress WSGI, isolated `demo_data/`). Full automation, Task Scheduler setup, recovery rules, and troubleshooting are documented in **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
 
-* **Backend Container (`Dockerfile` / `render.yaml`):** Python 3.12 + FFmpeg + Gunicorn (`wsgi:app`, `--workers 1 --threads 8`) + persistent `/data` mount (`audixa.db`, `uploads/`, `processed/`, `models/`, `cache/`).
-* **Frontend Hosting (`frontend/`):** Static HTML/CSS/JS synced via `scripts/build_frontend.py` and built on Vercel with `node build.mjs` (`API_BASE_URL`) + `frontend/vercel.json` (`/editor/:id` rewrite).
+* **Backup Manual Controls:** `START_AUDIXA_ONLINE.bat`, `STOP_AUDIXA_ONLINE.bat`, and `CHECK_AUDIXA_STATUS.bat` manage only the port `5001` online demo (`http://127.0.0.1:5000` stays separate).
+* **Frontend Hosting (`frontend/`):** Static HTML/CSS/JS synced via `scripts/build_frontend.py` and built on Vercel (`Root Directory: frontend`, `Framework: Other`, `Build Command: node build.mjs`, `Output Directory: dist`).
+* **Optional Linux Container (`Dockerfile` / `render.yaml`):** Ready for Render Standard (`2 GB` RAM + `/data` disk) if migrating off the laptop later.
 
 ---
 

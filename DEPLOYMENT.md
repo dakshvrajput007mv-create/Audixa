@@ -1,81 +1,79 @@
-# Audixa — Deployment Guide (Free Vercel + Cloudflare Tunnel & Docker)
+# Audixa — Deployment, Automation & Troubleshooting Guide
 
-Audixa supports three independent ways to run without altering the UI or offline behavior:
+Audixa supports three independent modes without modifying the UI or offline behavior:
 
 1. **Offline Localhost (College Viva Default):** `.\run.bat` → `http://127.0.0.1:5000` (Flask, local `data/audixa.db`).
-2. **Free Online Demo (Vercel Hobby + Cloudflare Quick Tunnel + Windows Waitress):** `.\run_online.bat` → `127.0.0.1:5001` (Waitress WSGI, isolated `demo_data/`).
-3. **Cloud Container Deployment (Optional Paid Render Standard Docker):** `Dockerfile` + `render.yaml` (`gunicorn wsgi:app`).
+2. **Free Automated Online Demo (`https://audixa-jet.vercel.app`):** Vercel Hobby static frontend + Cloudflare Quick Tunnel + Windows Waitress WSGI (`127.0.0.1:5001`, isolated `demo_data/`), managed automatically by `scripts/audixa_online_manager.py`.
+3. **Optional Paid Cloud Container (Render Docker):** `Dockerfile` + `render.yaml` (`gunicorn wsgi:app`).
 
 ---
 
-## Option A (Free): Vercel Hobby + Cloudflare Quick Tunnel (Windows Demo Backend)
+## 1. Automated Everyday Workflow (Vercel + Cloudflare Tunnel + Waitress)
 
-Run the frontend publicly for free on **Vercel Hobby** while streaming real Faster-Whisper `small` CPU `int8` inference securely from your Windows laptop via **Cloudflare Quick Tunnel**.
-
-### Why It Works Without Paid Hosting
-- **Zero hosting charges:** Vercel Hobby is free for static sites (`frontend/`), and Cloudflare Quick Tunnels (`cloudflared tunnel --url http://127.0.0.1:5001`) provide a temporary HTTPS URL with zero paid subscription.
-- **Strict isolation from private local data:** `demo_server.py` stores everything in `demo_data/` (`audixa_demo.db`, `uploads/`, `processed/`, `cache/`, `.secret_key`) with `AUDIXA_ALLOW_LEGACY_LOCAL=0` so none of your offline `data/` recordings are ever visible online.
-- **Cloudflare 100 MB cap compatibility:** Sets `AUDIXA_MAX_FILE_BYTES=83886080` (**80 MiB**) so multipart uploads remain safely under Cloudflare's 100 MB request-body ceiling, synced dynamically to the browser via `POST /api/session`.
-- **HTTPS signed media streaming:** Configures Waitress `trusted_proxy="127.0.0.1"` + Flask `ProxyFix` so signed `?mt=` audio URLs use `https://<your-tunnel>.trycloudflare.com/api/audio/<id>?mt=...` with HTTP `206` byte-range support and zero third-party cookie dependency.
-
-### Step 1 — Install `cloudflared` (Once on Windows)
-```powershell
-winget install Cloudflare.cloudflared
-```
-*(Reopen PowerShell afterwards and check `cloudflared --version`.)*
-
-### Step 2 — Start Cloudflare Quick Tunnel
-In PowerShell Terminal 1:
-```powershell
-cloudflared tunnel --url http://127.0.0.1:5001
-```
-Copy the temporary HTTPS URL printed by Cloudflare, e.g.:
-`https://random-words-example.trycloudflare.com`
-
-### Step 3 — Deploy Frontend on Vercel Hobby
-1. Sign in to **Vercel** and import `https://github.com/dakshvrajput007mv-create/Audixa`.
-2. Set:
-   - **Framework Preset:** `Other`
-   - **Root Directory:** `frontend`
-   - **Build Command:** `node build.mjs`
-   - **Output Directory:** `dist`
-3. Add Environment Variable:
-   - `API_BASE_URL` = `https://random-words-example.trycloudflare.com` *(your Cloudflare Quick Tunnel HTTPS URL, no trailing slash)*
-4. Click **Deploy** (or redeploy whenever the Quick Tunnel URL changes) and copy your exact Vercel origin, e.g. `https://audixa.vercel.app`.
-
-### Step 4 — Start Windows Waitress Demo Backend (`run_online.bat`)
-In PowerShell Terminal 2 (inside `AudixaNew`):
-```powershell
-.\run_online.bat https://audixa.vercel.app
-```
-Verify local demo health and model readiness:
-- Health check: `http://127.0.0.1:5001/health`
-- Readiness check: `http://127.0.0.1:5001/ready`
-- Public tunnel health check: `https://random-words-example.trycloudflare.com/health`
-
-*(Quick Tunnel URLs are temporary per `cloudflared` run. Whenever you restart `cloudflared`, update `API_BASE_URL` in Vercel and redeploy the static frontend.)*
+Once the Windows login task is registered, your daily workflow requires zero terminal commands:
+1. Power on your laptop and sign into Windows.
+2. `AudixaOnlineAutoStart` silently starts `scripts/audixa_online_manager.py` via `.venv\Scripts\pythonw.exe` in the background (no terminal window, detached from IDE/terminals).
+3. The manager:
+   - Starts or adopts the healthy `demo_server.py` backend on `127.0.0.1:5001` (prewarming `models/small`, `AUDIXA_ALLOW_LEGACY_LOCAL=0`, `AUDIXA_MAX_FILE_BYTES=83886080` = 80 MiB, `AUDIXA_RETENTION_HOURS=24`).
+   - Starts or reuses a healthy Cloudflare Quick Tunnel targeting `http://127.0.0.1:5001`.
+   - Checks `https://audixa-jet.vercel.app/assets/js/config.js` and updates Vercel `API_BASE_URL` + redeploys **only when the tunnel hostname changed** (with a `180 s` cooldown to protect free Vercel Hobby limits).
+   - Monitors backend health every `30 s` and tunnel health every `60 s` using bounded exponential backoff (`2–32 s` backend, `5–60 s` tunnel, max 5 rapid restarts per 15 minutes).
+4. Open **https://audixa-jet.vercel.app** from any device.
 
 ---
 
-## Option B (Optional Paid Cloud Container): Render Docker + Vercel
+## 2. Windows Startup Task Scheduler Commands
 
-Benchmarking Faster-Whisper `small` (CPU `int8`) showed **706.1 MB peak RSS** (1–5 min audio) to **993.1 MB** (10 min audio), exceeding Render Free/Starter `512 MB` limits:
-- **Minimum Render Plan:** `Standard` (`1 CPU`, `2 GB RAM`, `$25/month`) + `5 GB` Persistent Disk mounted at `/data` (`$1.25/month`, total `~$26.25/month`).
-- **Settings:** Runtime `Docker`, Branch `main`, `./Dockerfile`, Health Check Path `/health`, region `Singapore`, plus env vars from `.env.example` / `render.yaml`.
+No administrator privileges are needed (uses current-user `AtLogOn` trigger):
+
+- **Install / Register Auto-Start Task:**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\install_startup_task.ps1
+  ```
+- **Remove Auto-Start Task:**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\uninstall_startup_task.ps1
+  ```
 
 ---
 
-## Production Security, Quotas & Retention Policy
+## 3. Backup Manual Controls
 
-- **Session isolation:** Signed `X-Audixa-Session` header tokens stored first-party in `localStorage` scope all recordings, playback, edits, chapters, exports, retries, and deletes (`401`/`403` otherwise).
-- **Scoped media URLs:** Short-lived signed `?mt=` tokens (`900 s` TTL, bound to `session_id` + `transcript_id`) authorize `<audio>` / WaveSurfer HTTP `206` byte-range requests safely across origins.
-- **Rate limits & automatic cleanup:** Defaults to `15` uploads/hour per session, `60`/hour globally, `240` API calls/min, `2 GiB` demo storage cap (`3.5 GB` Render), and automatic cleanup of finished visitor recordings older than `AUDIXA_RETENTION_HOURS=24` (active jobs and offline local DB rows in `data/` are never deleted).
+- **[START_AUDIXA_ONLINE.bat](./START_AUDIXA_ONLINE.bat):** Manually starts the single-instance background manager if stopped and waits for readiness.
+- **[STOP_AUDIXA_ONLINE.bat](./STOP_AUDIXA_ONLINE.bat):** Cleanly stops ONLY the online manager, `demo_server.py` (port `5001`), and `cloudflared` (port `5001`). Leaves offline `http://127.0.0.1:5000` untouched.
+- **[CHECK_AUDIXA_STATUS.bat](./CHECK_AUDIXA_STATUS.bat):** Displays manager status, local `5001` health/ready + Whisper state, Cloudflare tunnel URL/health/CORS preflight, live Vercel `API_BASE_URL` sync status, and offline port `5000` status.
 
 ---
 
-## Maintaining Frontend Sync
+## 4. Vercel Project Configuration (Must Stay Preserved)
 
-Whenever `templates/` or `static/` changes, regenerate `frontend/` before committing:
-```powershell
-.\.venv\Scripts\python.exe scripts\build_frontend.py
-```
+The `audixa` project (`https://audixa-jet.vercel.app`) deploys automatically from GitHub `main` using:
+- **Framework Preset:** `Other`
+- **Root Directory:** `frontend`
+- **Build Command:** `node build.mjs`
+- **Output Directory:** `dist`
+- **Production Branch:** `main`
+- **Environment Variable:** `API_BASE_URL` (updated automatically by `audixa_online_manager.py` when tunnel hostname changes; never hardcoded in Git)
+
+*Warning:* Always keep **Root Directory = `frontend`** in Vercel settings and never push from inside `frontend/` with CLI when `Root Directory = frontend` (to avoid `frontend/frontend` duplication or root `404 NOT_FOUND`). Root `.vercelignore` excludes `.venv/`, `models/`, `data/`, `demo_data/`, and secrets as extra protection.
+
+---
+
+## 5. Unavoidable Limitations & Windows Power Guidance
+
+- **Laptop Sleep / Shutdown / Offline:** Because transcription runs locally on your laptop's CPU (`demo_server.py`), closing the lid/sleeping, shutting down Windows, or disconnecting Wi-Fi makes `https://audixa-jet.vercel.app` temporarily unable to transcribe until the laptop wakes/reconnects and the manager recovers the tunnel.
+  - *Recommended manual Windows setting for presentations (never altered automatically):* In **Windows Settings -> System -> Power & battery**, set **Screen and sleep** to *Never* while plugged in during a live demo/viva.
+- **Temporary Quick Tunnel URLs:** Cloudflare `trycloudflare.com` quick tunnels have no uptime SLA and assign a new random hostname after sleep or tunnel restarts; the manager detects this and updates Vercel (`~15–20 s` propagation).
+- **Expired Vercel CLI Session:** If `vercel login` expires after prolonged inactivity, `audixa_online_manager.py` logs `"Vercel CLI login expired"` in `demo_data/logs/online_manager.log` and `CHECK_AUDIXA_STATUS.bat` — run `vercel login` once interactively to re-authenticate.
+
+---
+
+## 6. Troubleshooting
+
+- **Logs location (excluded from Git):**
+  - Manager & recovery log: `demo_data/logs/online_manager.log`
+  - Waitress backend log: `demo_data/logs/demo_backend.log`
+  - Cloudflare tunnel log: `demo_data/logs/cloudflared.log`
+  - Runtime PID & status file: `demo_data/runtime_state.json`
+- **Tunnel URL reachable slowly right after start:** Brand-new `*.trycloudflare.com` subdomains can take `15–60 s` to propagate on ISP DNS resolvers; re-run `CHECK_AUDIXA_STATUS.bat` after ~30 seconds.
+- **Optional Paid Cloud Alternative (`Dockerfile` / `render.yaml`):** Render `Standard` (`1 CPU`, `2 GB RAM`, `$25/mo`) + `5 GB` Persistent Disk (`/data`, `$1.25/mo`). Free/Starter `512 MB` tiers will OOM-kill Faster-Whisper `small` (~706–993 MB Peak RSS).

@@ -25,12 +25,15 @@ demo_secret*
 *.db-shm
 uploads/
 
-# Frontend build outputs
+# Frontend build outputs & Vercel link metadata
+.vercel/
+frontend/.vercel/
+frontend/.env.local
 frontend/dist/
 frontend/node_modules/
-frontend/.vercel/
 
 # Local scratch & OS artifacts
 .DS_Store
 Thumbs.db
 *.log
+
