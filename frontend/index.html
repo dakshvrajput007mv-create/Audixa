@@ -1,13 +1,372 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Audixa — Audio Transcript &amp; Chapter Marker</title>
+  <link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="site-header">
+  <a class="brand js-nav-home" href="/">Audixa</a>
+  <nav class="nav-links" aria-label="Main navigation">
+    <a class="nav-link js-nav-home active" href="/">Home</a>
+    <a class="nav-link js-nav-recordings " href="/#recent-recordings">Recordings</a>
+    <button id="nav-about-btn" class="nav-link" type="button">About</button>
+    <button id="nav-help-btn" class="nav-link" type="button">Help</button>
+  </nav>
+</header>
+
+<div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="about-modal-title" class="modal-title">About Audixa</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="about-modal" aria-label="Close About dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p><strong>Audixa</strong> is an offline-first Audio / Podcast Transcript &amp; Chapter Marker application built for local speech transcription, topic-aware chapter navigation, and multi-format export.</p>
+      <ul>
+        <li><strong>Core AI:</strong> Pretrained multilingual Faster-Whisper (<code>small</code>, CPU INT8)</li>
+        <li><strong>Media &amp; Storage:</strong> FFmpeg / FFprobe standardization and local SQLite3 persistence</li>
+        <li><strong>Hybrid Chapters:</strong> Combines TF-IDF vocabulary shifts across transcript windows with pause gaps</li>
+        <li><strong>Privacy:</strong> Runs locally on <code>127.0.0.1</code> with zero cloud uploads or paid APIs</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="help-modal-title" class="modal-title">Help &amp; Shortcuts</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="help-modal" aria-label="Close Help dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <ul>
+        <li><strong>Supported formats:</strong> MP3, WAV, MP4, M4A, AAC, FLAC, OGG (max 100 MiB, 60 minutes)</li>
+        <li><strong>Speech vs. Song mode:</strong> Use <em>Speech / Podcast</em> for talks, lectures, and podcasts; choose <em>Song / Lyrics</em> with an explicit language (e.g. Hindi) for singing</li>
+        <li><strong>Editor shortcuts:</strong> <code>Space</code> Play/Pause, <code>←</code>/<code>→</code> Seek ±5s, <code>Ctrl+Enter</code> Apply inline edit</li>
+        <li><strong>Exports:</strong> Download persisted edits as TXT, SRT, VTT, Markdown, JSON, or YouTube chapters</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    function openModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.remove("hidden");
+    }
+    function closeModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    }
+    var aboutBtn = document.getElementById("nav-about-btn");
+    var helpBtn = document.getElementById("nav-help-btn");
+    if (aboutBtn) aboutBtn.addEventListener("click", function () { openModal("about-modal"); });
+    if (helpBtn) helpBtn.addEventListener("click", function () { openModal("help-modal"); });
+    document.querySelectorAll(".js-close-modal").forEach(function (btn) {
+      btn.addEventListener("click", function () { closeModal(btn.dataset.modal); });
+    });
+    document.querySelectorAll(".modal-backdrop").forEach(function (bg) {
+      bg.addEventListener("click", function (e) {
+        if (e.target === bg) bg.classList.add("hidden");
+      });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop").forEach(function (bg) { bg.classList.add("hidden"); });
+      }
+    });
+  })();
+</script>
+
+
+    
+
+    <main>
+      <!-- ===================================================
+           PAGE 1 — HOMEPAGE SPLIT-SCREEN & UPLOAD PORTAL
+           =================================================== -->
+      <section id="home-view" class="home-grid" aria-label="Homepage and audio upload">
+        <div class="hero-column">
+          <h1 class="hero-title">Turn audio and video into<br>clean, organized transcripts</h1>
+          <p class="hero-subtitle">
+            Upload a recording, choose your settings, and get a searchable transcript with time-stamped chapters.
+          </p>
+
+          <div class="feature-list">
+            <div class="feature-item">
+              <span class="icon-box" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+              </span>
+              <div>
+                <h2 class="feature-title">Fast &amp; accurate</h2>
+                <p class="feature-desc">Automatic transcription powered by Faster-Whisper.</p>
+              </div>
+            </div>
+
+            <div class="feature-item">
+              <span class="icon-box" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+                  <polyline points="2 17 12 22 22 17"/>
+                  <polyline points="2 12 12 17 22 12"/>
+                </svg>
+              </span>
+              <div>
+                <h2 class="feature-title">Synchronized chapters</h2>
+                <p class="feature-desc">Automatically detect topics and key segments.</p>
+              </div>
+            </div>
+
+            <div class="feature-item">
+              <span class="icon-box" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+              </span>
+              <div>
+                <h2 class="feature-title">Easy to review</h2>
+                <p class="feature-desc">Search, play, and navigate your transcript effortlessly.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="upload-card">
+          <input
+            id="file-input"
+            class="sr-only"
+            type="file"
+            accept=".mp3,.wav,.mp4,.m4a,.aac,.flac,.ogg,audio/*,video/mp4"
+            aria-label="Choose audio or video file"
+          >
+
+          <div class="file-picker-slot">
+            <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Click or drag and drop an audio or video file">
+              <div class="drop-zone-icon" aria-hidden="true">
+                <svg class="icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+              </div>
+              <p class="drop-zone-title">Click or Drag &amp; Drop audio/video file here</p>
+              <p class="drop-zone-sub">Supports MP3, WAV, M4A, MP4, FLAC, AAC, OGG</p>
+              <div class="format-chips" aria-hidden="true">
+                <span class="format-chip">MP3</span>
+                <span class="format-chip">WAV</span>
+                <span class="format-chip">M4A</span>
+                <span class="format-chip">MP4</span>
+                <span class="format-chip">FLAC</span>
+              </div>
+              <p class="limit-note">Max 100 MiB &bull; Up to 60 minutes</p>
+            </div>
+
+            <div id="file-summary" class="file-summary hidden">
+              <span class="icon-box" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 18V5l12-2v13"/>
+                  <circle cx="6" cy="18" r="3"/>
+                  <circle cx="18" cy="16" r="3"/>
+                </svg>
+              </span>
+              <div id="selected-file-name" class="file-summary-name"></div>
+              <div id="selected-file-size" class="file-summary-meta tabular"></div>
+              <div class="file-summary-actions">
+                <button id="change-file-btn" class="btn btn-sm" type="button">Change file</button>
+                <button id="remove-file-btn" class="btn btn-sm btn-danger-outline" type="button">Remove</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="upload-error" class="inline-error hidden" role="alert"></div>
+
+          <div class="upload-fields">
+            <div class="field-group">
+              <label class="field-label" for="language-select">Select speech language</label>
+              <select id="language-select" class="select-input">
+                <option value="auto">Auto-detect (Hinglish / Mixed)</option>
+                <option value="en">English</option>
+                <option value="hi">Hindi</option>
+                <option value="hinglish">Hinglish (experimental)</option>
+                <option value="mr">Marathi</option>
+              </select>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="mode-select">Select audio type</label>
+              <select id="mode-select" class="select-input">
+                <option value="speech">General (Speech, Podcast, Lecture, etc.)</option>
+                <option value="song">Song / Lyrics (Vocals &amp; Music)</option>
+              </select>
+            </div>
+          </div>
+
+          <button id="generate-btn" class="btn btn-primary upload-cta" type="button" disabled>
+            Generate Transcript &amp; Chapters
+          </button>
+        </div>
+      </section>
+
+      <!-- ===================================================
+           PAGE 2 — CENTERED PROCESSING SCREEN
+           =================================================== -->
+      <section id="processing-view" class="processing-card hidden" aria-label="Transcription progress" aria-live="polite">
+        <div class="proc-file-banner">
+          <span class="icon-box" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </span>
+          <div class="proc-file-info">
+            <div id="proc-file-name" class="proc-file-name"></div>
+            <div id="proc-file-meta" class="proc-file-meta tabular"></div>
+          </div>
+        </div>
+
+        <h1 class="proc-heading">Generating your transcript</h1>
+        <p class="proc-subtext">
+          Please hang tight while we transcribe your audio, generate chapters, and set up your workspace.
+        </p>
+
+        <div class="proc-progress-row">
+          <div id="proc-track" class="progress-track indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+            <div id="proc-fill" class="progress-fill"></div>
+          </div>
+          <div id="proc-pct" class="proc-pct tabular"></div>
+        </div>
+
+        <div class="proc-timing-row tabular">
+          <span class="proc-elapsed">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>
+            </svg>
+            <span id="proc-elapsed">Elapsed time: 0m 00s</span>
+          </span>
+          <span id="proc-eta" class="hidden"></span>
+        </div>
+
+        <div id="stage-timeline" class="stage-timeline">
+          <div class="stage-step pending" data-step="preparing">
+            <div class="stage-step-left">
+              <span class="stage-marker" aria-hidden="true"></span>
+              <div>
+                <div class="stage-title">Preparing recording</div>
+                <div class="stage-desc" data-default="Validating audio stream and waveform peaks...">Validating audio stream and waveform peaks...</div>
+              </div>
+            </div>
+            <span class="stage-badge"></span>
+          </div>
+
+          <div class="stage-step pending" data-step="transcribing">
+            <div class="stage-step-left">
+              <span class="stage-marker" aria-hidden="true"></span>
+              <div>
+                <div class="stage-title">Transcribing audio</div>
+                <div class="stage-desc" data-default="Converting your speech to text...">Converting your speech to text...</div>
+              </div>
+            </div>
+            <span class="stage-badge"></span>
+          </div>
+
+          <div class="stage-step pending" data-step="chapters">
+            <div class="stage-step-left">
+              <span class="stage-marker" aria-hidden="true"></span>
+              <div>
+                <div class="stage-title">Generating chapters</div>
+                <div class="stage-desc" data-default="Identifying key topics and segments.">Identifying key topics and segments.</div>
+              </div>
+            </div>
+            <span class="stage-badge"></span>
+          </div>
+
+          <div class="stage-step pending" data-step="workspace">
+            <div class="stage-step-left">
+              <span class="stage-marker" aria-hidden="true"></span>
+              <div>
+                <div class="stage-title">Preparing workspace</div>
+                <div class="stage-desc" data-default="Setting up your transcript and chapter view.">Setting up your transcript and chapter view.</div>
+              </div>
+            </div>
+            <span class="stage-badge"></span>
+          </div>
+        </div>
+
+        <div id="proc-error" class="inline-error hidden" role="alert"></div>
+
+        <div id="retry-options" class="retry-options hidden">
+          <div class="field-group">
+            <label class="field-label" for="retry-language-select">Retry speech language</label>
+            <select id="retry-language-select" class="select-input">
+              <option value="auto">Auto-detect (Hinglish / Mixed)</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+              <option value="hinglish">Hinglish (experimental)</option>
+              <option value="mr">Marathi</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="retry-mode-select">Retry audio type</label>
+            <select id="retry-mode-select" class="select-input">
+              <option value="speech">General (Speech, Podcast, Lecture, etc.)</option>
+              <option value="song">Song / Lyrics (Vocals &amp; Music)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="proc-actions" class="processing-actions hidden">
+          <button id="retry-job-btn" class="btn btn-primary" type="button">Retry</button>
+          <button id="choose-another-btn" class="btn" type="button">Choose another file</button>
+        </div>
+
+        <div class="proc-settings-summary">
+          <div>
+            <div class="field-label">Speech language</div>
+            <div id="proc-setting-language" class="setting-pill">Auto-detect (Hinglish / Mixed)</div>
+          </div>
+          <div>
+            <div class="field-label">Audio type</div>
+            <div id="proc-setting-mode" class="setting-pill">General (Speech, Podcast, Lecture, etc.)</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================
+           BOTTOM HORIZONTAL RECENT RECORDINGS PANEL
+           =================================================== -->
+      <section id="recent-recordings" class="recent-bar" aria-label="Recent recordings">
+        <div class="recent-bar-top">
+          <div class="recent-bar-intro">
+            <h2 class="recent-bar-title">Recent Recordings</h2>
+            <p class="recent-bar-sub">Continue working on your latest transcripts.</p>
+          </div>
+          <div class="v-divider" aria-hidden="true"></div>
+          <div id="recent-featured-slot" class="recent-featured">
+            <div class="recent-empty">Loading your recent recordings...</div>
+          </div>
+        </div>
+
+        <div id="recent-all-list" class="recent-all-list hidden"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/assets/js/config.js"></script>
+  <script type="module" src="/assets/js/upload.js"></script>
+</body>
 </html>

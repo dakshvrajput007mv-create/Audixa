@@ -1,507 +1,1207 @@
-/**
- * editor.js - Audio Player, Interactive Transcript, and Chapter Synchronization.
- * Audixa - Radiant Purple & Orchid Blossom Clean Edition.
- */
+import WaveSurfer from "../vendor/wavesurfer.esm.js";
+import { apiFetch, apiUrl, ensureSession } from "./api.js";
 
-document.addEventListener('DOMContentLoaded', async () => {
-  const urlParams = new URLSearchParams(window.location.search);
-  const transcriptId = urlParams.get('id');
+function resolveTranscriptId() {
+  const fromData = (document.body.dataset.transcriptId || "").trim();
+  if (fromData && !fromData.includes("{{")) return fromData;
+  const fromQuery = (new URLSearchParams(window.location.search).get("id") || "").trim();
+  if (fromQuery) return fromQuery;
+  const match = window.location.pathname.match(/\/editor\/([0-9a-f-]{36})\/?$/i);
+  return match ? match[1] : "";
+}
 
-  if (!transcriptId) {
-    window.location.href = '/';
+const transcriptId = resolveTranscriptId();
+
+const LANGUAGE_NAMES = {
+  auto: "Auto-detect",
+  en: "English",
+  hi: "Hindi",
+  hinglish: "Hinglish",
+  mr: "Marathi",
+};
+
+const el = {
+  loading: document.getElementById("editor-loading"),
+  loadError: document.getElementById("editor-load-error"),
+  workspace: document.getElementById("editor-workspace"),
+  uploadNewLink: document.getElementById("upload-new-link"),
+  editorFilename: document.getElementById("editor-filename"),
+  workspaceSubmeta: document.getElementById("workspace-submeta"),
+  saveStatusPill: document.getElementById("save-status-pill"),
+  saveCheckIcon: document.getElementById("save-check-icon"),
+  saveStatusText: document.getElementById("save-status-text"),
+  openRetranscribeBtn: document.getElementById("open-retranscribe-btn"),
+  retranscribeModal: document.getElementById("retranscribe-modal"),
+  retranscribeLang: document.getElementById("retranscribe-lang"),
+  retranscribeMode: document.getElementById("retranscribe-mode"),
+  retranscribeConfirmBtn: document.getElementById("retranscribe-confirm-btn"),
+  exportMenuBtn: document.getElementById("export-menu-btn"),
+  exportMenu: document.getElementById("export-menu"),
+  waveform: document.getElementById("waveform"),
+  chapterMarkersBar: document.getElementById("chapter-markers-bar"),
+  nativeAudio: document.getElementById("native-audio"),
+  currentTime: document.getElementById("current-time"),
+  totalTime: document.getElementById("total-time"),
+  skipBackBtn: document.getElementById("skip-back-btn"),
+  playPauseBtn: document.getElementById("play-pause-btn"),
+  skipFwdBtn: document.getElementById("skip-fwd-btn"),
+  playIcon: document.getElementById("play-icon"),
+  pauseIcon: document.getElementById("pause-icon"),
+  speedSelect: document.getElementById("speed-select"),
+  muteBtn: document.getElementById("mute-btn"),
+  volumeSlider: document.getElementById("volume-slider"),
+  addChapterBtn: document.getElementById("add-chapter-btn"),
+  chaptersMenuBtn: document.getElementById("chapters-menu-btn"),
+  chaptersMenu: document.getElementById("chapters-menu"),
+  regenChaptersBtn: document.getElementById("regen-chapters-btn"),
+  saveChaptersMenuBtn: document.getElementById("save-chapters-menu-btn"),
+  addChapterForm: document.getElementById("add-chapter-form"),
+  newChapterTitle: document.getElementById("new-chapter-title"),
+  cancelAddChapterBtn: document.getElementById("cancel-add-chapter-btn"),
+  chaptersStatus: document.getElementById("chapters-status"),
+  chaptersList: document.getElementById("chapters-list"),
+  matchCount: document.getElementById("match-count"),
+  searchInput: document.getElementById("search-input"),
+  clearSearchBtn: document.getElementById("clear-search-btn"),
+  searchNav: document.getElementById("search-nav"),
+  prevMatchBtn: document.getElementById("prev-match-btn"),
+  nextMatchBtn: document.getElementById("next-match-btn"),
+  followPlaybackToggle: document.getElementById("follow-playback-toggle"),
+  copyTranscriptBtn: document.getElementById("copy-transcript-btn"),
+  saveTranscriptBtn: document.getElementById("save-transcript-btn"),
+  transcriptStatus: document.getElementById("transcript-status"),
+  segmentsList: document.getElementById("segments-list"),
+};
+
+let transcriptData = null;
+let segments = [];
+let chapters = [];
+let dirtySegments = new Map();
+let chaptersDirty = false;
+let editingSegmentId = null;
+let editingChapterId = null;
+let openMenuEl = null;
+let searchQuery = "";
+let matchElements = [];
+let currentMatchIndex = -1;
+let followPlayback = true;
+let activeSegmentId = null;
+let activeChapterId = null;
+let isSaving = false;
+
+let ws = null;
+let usingNativeFallback = false;
+let lastVolume = 1;
+
+const DOTS_SVG = `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`;
+
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function showToast(targetEl, message, isError = false) {
+  if (!message) {
+    targetEl.textContent = "";
+    targetEl.classList.add("hidden");
+    targetEl.classList.remove("error");
+    return;
+  }
+  targetEl.textContent = message;
+  targetEl.classList.remove("hidden");
+  targetEl.classList.toggle("error", isError);
+}
+
+function hasUnsavedChanges() {
+  return dirtySegments.size > 0 || chaptersDirty || editingSegmentId !== null || editingChapterId !== null;
+}
+
+function updateSaveButtons() {
+  const dirty = dirtySegments.size > 0 || chaptersDirty;
+  el.saveTranscriptBtn.disabled = isSaving || dirtySegments.size === 0;
+  el.exportMenuBtn.disabled = isSaving;
+
+  el.saveStatusPill.classList.remove("saved", "dirty");
+  if (isSaving) {
+    el.saveCheckIcon.classList.add("hidden");
+    el.saveStatusText.textContent = "Saving...";
+  } else if (dirty) {
+    el.saveStatusPill.classList.add("dirty");
+    el.saveCheckIcon.classList.add("hidden");
+    el.saveStatusText.textContent = "Unsaved changes — Save";
+  } else {
+    el.saveStatusPill.classList.add("saved");
+    el.saveCheckIcon.classList.remove("hidden");
+    el.saveStatusText.textContent = "Saved";
+  }
+}
+
+function closeAllRowMenus() {
+  if (openMenuEl) {
+    openMenuEl.classList.add("hidden");
+    openMenuEl = null;
+  }
+  el.chaptersMenu.classList.add("hidden");
+  el.chaptersMenuBtn.setAttribute("aria-expanded", "false");
+  el.exportMenu.classList.add("hidden");
+  el.exportMenuBtn.setAttribute("aria-expanded", "false");
+}
+
+function getCurrentTimeSeconds() {
+  if (usingNativeFallback) return el.nativeAudio.currentTime || 0;
+  if (ws) return ws.getCurrentTime() || 0;
+  return 0;
+}
+
+function getDurationSeconds() {
+  if (transcriptData && transcriptData.duration > 0) return transcriptData.duration;
+  if (usingNativeFallback) return el.nativeAudio.duration || 0;
+  if (ws) return ws.getDuration() || 0;
+  return 0;
+}
+
+function updatePlayButtonUI(playing) {
+  el.playIcon.classList.toggle("hidden", playing);
+  el.pauseIcon.classList.toggle("hidden", !playing);
+}
+
+function seekTo(seconds) {
+  const dur = getDurationSeconds();
+  const target = Math.max(0, Math.min(dur || seconds, seconds));
+  if (usingNativeFallback) {
+    el.nativeAudio.currentTime = target;
+  } else if (ws) {
+    ws.setTime(target);
+  }
+  syncPlaybackUI(target);
+}
+
+function togglePlayPause() {
+  if (usingNativeFallback) {
+    if (el.nativeAudio.paused) el.nativeAudio.play();
+    else el.nativeAudio.pause();
+  } else if (ws) {
+    ws.playPause();
+  }
+}
+
+function findSegmentAtTime(t) {
+  let lo = 0;
+  let hi = segments.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const seg = segments[mid];
+    if (t < seg.start) hi = mid - 1;
+    else if (t >= seg.end) lo = mid + 1;
+    else return seg;
+  }
+  return null;
+}
+
+function findChapterAtTime(t) {
+  let match = null;
+  for (const ch of chapters) {
+    if (t >= ch.start) match = ch;
+    else break;
+  }
+  return match;
+}
+
+function updateActiveHighlights(t) {
+  const seg = findSegmentAtTime(t);
+  const nextSegId = seg ? seg.id : null;
+
+  if (nextSegId !== activeSegmentId) {
+    if (activeSegmentId) {
+      const prevEl = el.segmentsList.querySelector(`[data-segment-id="${CSS.escape(activeSegmentId)}"]`);
+      if (prevEl) prevEl.classList.remove("active");
+    }
+    activeSegmentId = nextSegId;
+    if (activeSegmentId) {
+      const curEl = el.segmentsList.querySelector(`[data-segment-id="${CSS.escape(activeSegmentId)}"]`);
+      if (curEl) {
+        curEl.classList.add("active");
+        const searchActive = searchQuery.trim().length > 0;
+        if (followPlayback && editingSegmentId === null && !searchActive) {
+          curEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      }
+    }
+  }
+
+  const ch = findChapterAtTime(t);
+  const nextChId = ch ? ch.id : null;
+  if (nextChId !== activeChapterId) {
+    if (activeChapterId) {
+      const prevCh = el.chaptersList.querySelector(`[data-chapter-id="${CSS.escape(activeChapterId)}"]`);
+      if (prevCh) prevCh.classList.remove("active");
+      const prevTick = el.chapterMarkersBar.querySelector(`[data-chapter-id="${CSS.escape(activeChapterId)}"]`);
+      if (prevTick) prevTick.classList.remove("active");
+    }
+    activeChapterId = nextChId;
+    if (activeChapterId) {
+      const curCh = el.chaptersList.querySelector(`[data-chapter-id="${CSS.escape(activeChapterId)}"]`);
+      if (curCh) curCh.classList.add("active");
+      const curTick = el.chapterMarkersBar.querySelector(`[data-chapter-id="${CSS.escape(activeChapterId)}"]`);
+      if (curTick) curTick.classList.add("active");
+    }
+  }
+}
+
+function syncPlaybackUI(t) {
+  el.currentTime.textContent = formatTime(t);
+  updateActiveHighlights(t);
+}
+
+function buildHighlightedTextNode(text, query) {
+  const container = document.createDocumentFragment();
+  const normalizedQuery = query.trim().normalize("NFC").toLocaleLowerCase();
+  if (!normalizedQuery) {
+    container.appendChild(document.createTextNode(text));
+    return { fragment: container, marks: [] };
+  }
+
+  const normText = text.normalize("NFC");
+  const lowerText = normText.toLocaleLowerCase();
+  let cursor = 0;
+  const marks = [];
+
+  while (cursor < normText.length) {
+    const idx = lowerText.indexOf(normalizedQuery, cursor);
+    if (idx === -1) {
+      container.appendChild(document.createTextNode(normText.slice(cursor)));
+      break;
+    }
+    if (idx > cursor) {
+      container.appendChild(document.createTextNode(normText.slice(cursor, idx)));
+    }
+    const mark = document.createElement("mark");
+    mark.textContent = normText.slice(idx, idx + normalizedQuery.length);
+    container.appendChild(mark);
+    marks.push(mark);
+    cursor = idx + normalizedQuery.length;
+  }
+  return { fragment: container, marks };
+}
+
+function focusMatchAt(index) {
+  matchElements.forEach((m) => m.classList.remove("current-match"));
+  el.segmentsList.querySelectorAll(".search-current").forEach((c) => c.classList.remove("search-current"));
+  if (matchElements.length === 0) {
+    currentMatchIndex = -1;
+    return;
+  }
+  currentMatchIndex = ((index % matchElements.length) + matchElements.length) % matchElements.length;
+  const target = matchElements[currentMatchIndex];
+  target.classList.add("current-match");
+  const card = target.closest(".segment-row");
+  if (card) card.classList.add("search-current");
+  target.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.matchCount.textContent = `${currentMatchIndex + 1} / ${matchElements.length} matches`;
+}
+
+function renderSegments() {
+  el.segmentsList.textContent = "";
+  const query = searchQuery.trim().normalize("NFC").toLocaleLowerCase();
+  matchElements = [];
+  let visibleCount = 0;
+
+  for (const seg of segments) {
+    const textValue = seg.text || "";
+    const normLower = textValue.normalize("NFC").toLocaleLowerCase();
+    if (query && !normLower.includes(query)) continue;
+
+    visibleCount += 1;
+    const row = document.createElement("article");
+    row.className = "segment-row";
+    if (seg.id === activeSegmentId) row.classList.add("active");
+    row.dataset.segmentId = seg.id;
+
+    const gutter = document.createElement("div");
+    gutter.className = "segment-gutter";
+
+    const timeBtn = document.createElement("button");
+    timeBtn.type = "button";
+    timeBtn.className = "time-pill tabular";
+    timeBtn.textContent = formatTime(seg.start);
+    timeBtn.title = `Seek to ${formatTime(seg.start)} – ${formatTime(seg.end)}`;
+    timeBtn.addEventListener("click", () => {
+      if (editingSegmentId === seg.id) return;
+      seekTo(seg.start);
+    });
+    gutter.appendChild(timeBtn);
+
+    if (seg.review) {
+      const reviewBadge = document.createElement("span");
+      reviewBadge.className = "review-flag";
+      reviewBadge.textContent = "Review";
+      reviewBadge.title = "Flagged for manual review";
+      gutter.appendChild(reviewBadge);
+    }
+
+    const body = document.createElement("div");
+    body.className = "segment-body";
+
+    if (editingSegmentId === seg.id) {
+      const editorBox = document.createElement("div");
+      editorBox.className = "segment-editor";
+
+      const textarea = document.createElement("textarea");
+      textarea.className = "segment-textarea";
+      textarea.value = seg.text;
+      textarea.setAttribute("aria-label", "Edit transcript segment text");
+
+      const actions = document.createElement("div");
+      actions.className = "segment-editor-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        editingSegmentId = null;
+        updateSaveButtons();
+        renderSegments();
+      });
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "btn btn-primary btn-sm";
+      applyBtn.textContent = "Apply";
+
+      const applyDraft = () => {
+        const updated = textarea.value.trim();
+        if (!updated) {
+          showToast(el.transcriptStatus, "Segment text cannot be empty.", true);
+          textarea.focus();
+          return;
+        }
+        if (updated !== seg.text) {
+          seg.text = updated;
+          dirtySegments.set(seg.id, updated);
+          showToast(el.transcriptStatus, "Draft updated. Click 'Save transcript' or 'Save' in the header.");
+        }
+        editingSegmentId = null;
+        updateSaveButtons();
+        renderSegments();
+      };
+
+      applyBtn.addEventListener("click", applyDraft);
+      textarea.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          applyDraft();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          editingSegmentId = null;
+          updateSaveButtons();
+          renderSegments();
+        }
+      });
+
+      actions.append(cancelBtn, applyBtn);
+      editorBox.append(textarea, actions);
+      body.appendChild(editorBox);
+    } else {
+      const p = document.createElement("p");
+      p.className = "segment-text";
+      const { fragment, marks } = buildHighlightedTextNode(textValue, searchQuery);
+      matchElements.push(...marks);
+      p.appendChild(fragment);
+      p.addEventListener("click", () => {
+        if (editingSegmentId !== null) return;
+        seekTo(seg.start);
+      });
+      body.appendChild(p);
+    }
+
+    const menuWrap = document.createElement("div");
+    menuWrap.className = "menu-wrapper";
+
+    if (editingSegmentId !== seg.id) {
+      const dotsBtn = document.createElement("button");
+      dotsBtn.type = "button";
+      dotsBtn.className = "btn-icon";
+      dotsBtn.innerHTML = DOTS_SVG;
+      dotsBtn.setAttribute("aria-label", `Actions for segment at ${formatTime(seg.start)}`);
+
+      const menu = document.createElement("div");
+      menu.className = "dropdown-menu hidden";
+      menu.setAttribute("role", "menu");
+
+      const editItem = document.createElement("button");
+      editItem.type = "button";
+      editItem.className = "dropdown-item";
+      editItem.textContent = "Edit text";
+      editItem.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAllRowMenus();
+        editingSegmentId = seg.id;
+        updateSaveButtons();
+        renderSegments();
+        const ta = el.segmentsList.querySelector(`[data-segment-id="${CSS.escape(seg.id)}"] textarea`);
+        if (ta) ta.focus();
+      });
+
+      const seekItem = document.createElement("button");
+      seekItem.type = "button";
+      seekItem.className = "dropdown-item";
+      seekItem.textContent = `Seek to ${formatTime(seg.start)}`;
+      seekItem.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAllRowMenus();
+        seekTo(seg.start);
+      });
+
+      menu.append(editItem, seekItem);
+      dotsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const wasOpen = !menu.classList.contains("hidden");
+        closeAllRowMenus();
+        if (!wasOpen) {
+          menu.classList.remove("hidden");
+          openMenuEl = menu;
+        }
+      });
+
+      menuWrap.append(dotsBtn, menu);
+    }
+
+    row.append(gutter, body, menuWrap);
+    el.segmentsList.appendChild(row);
+  }
+
+  if (visibleCount === 0) {
+    const empty = document.createElement("div");
+    empty.className = "recent-empty";
+    empty.style.padding = "24px 8px";
+    empty.textContent = query ? "No matching transcript lines found." : "No transcript segments available.";
+    el.segmentsList.appendChild(empty);
+  }
+
+  if (query) {
+    el.searchNav.classList.toggle("hidden", matchElements.length === 0);
+    if (matchElements.length > 0) {
+      focusMatchAt(0);
+    } else {
+      currentMatchIndex = -1;
+      el.matchCount.textContent = "0 matches";
+    }
+  } else {
+    el.searchNav.classList.add("hidden");
+    currentMatchIndex = -1;
+    el.matchCount.textContent = `${segments.length} segments`;
+  }
+}
+
+function renderWaveformChapterMarkers() {
+  el.chapterMarkersBar.textContent = "";
+  const dur = getDurationSeconds();
+  if (!dur || dur <= 0 || chapters.length === 0) return;
+
+  for (const ch of chapters) {
+    const pct = Math.max(0, Math.min(100, (ch.start / dur) * 100));
+    const tick = document.createElement("button");
+    tick.type = "button";
+    tick.className = "waveform-marker-tick";
+    if (ch.id === activeChapterId) tick.classList.add("active");
+    tick.dataset.chapterId = ch.id;
+    tick.style.left = `${pct}%`;
+    tick.title = `${formatTime(ch.start)} — ${ch.title}`;
+    tick.setAttribute("aria-label", `Jump to chapter ${ch.title} at ${formatTime(ch.start)}`);
+    tick.addEventListener("click", () => seekTo(ch.start));
+    el.chapterMarkersBar.appendChild(tick);
+  }
+}
+
+function recomputeChapterBounds() {
+  chapters.sort((a, b) => a.start - b.start);
+  const dur = getDurationSeconds();
+  for (let i = 0; i < chapters.length; i += 1) {
+    chapters[i].end = i + 1 < chapters.length ? chapters[i + 1].start : dur;
+  }
+}
+
+function renderChapters() {
+  el.chaptersList.textContent = "";
+  if (chapters.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "recent-empty";
+    empty.style.padding = "16px 4px";
+    empty.textContent = "No chapter markers yet.";
+    el.chaptersList.appendChild(empty);
+    renderWaveformChapterMarkers();
     return;
   }
 
-  // DOM Elements - Header
-  const mediaFilenameEl = document.getElementById('media-filename');
-  const exportBtn = document.getElementById('export-btn');
-  const exportDropdown = document.getElementById('export-dropdown');
+  for (const ch of chapters) {
+    const row = document.createElement("div");
+    row.className = "chapter-row";
+    if (ch.id === activeChapterId) row.classList.add("active");
+    row.dataset.chapterId = ch.id;
 
-  // Player Elements
-  const playPauseBtn = document.getElementById('play-pause-btn');
-  const playIcon = document.getElementById('play-icon');
-  const pauseIcon = document.getElementById('pause-icon');
-  const playbackSpeed = document.getElementById('playback-speed');
-  const volumeSlider = document.getElementById('volume-slider');
-  const muteBtn = document.getElementById('mute-btn');
-  const currentTimeDisplay = document.getElementById('current-time-display');
-  const totalDurationDisplay = document.getElementById('total-duration-display');
-  const activeTimeLabel = document.getElementById('active-time-label');
+    const timeBtn = document.createElement("button");
+    timeBtn.type = "button";
+    timeBtn.className = "time-pill tabular";
+    timeBtn.textContent = formatTime(ch.start);
+    timeBtn.title = "Seek to chapter";
+    timeBtn.addEventListener("click", () => seekTo(ch.start));
+    row.appendChild(timeBtn);
 
-  // Chapters Elements
-  const addChapterBtn = document.getElementById('add-chapter-btn');
-  const chaptersList = document.getElementById('chapters-list');
-  const manualSaveChaptersBtn = document.getElementById('manual-save-chapters-btn');
-  const chapterCountBadge = document.getElementById('chapter-count-badge');
-  const chaptersSummaryText = document.getElementById('chapters-summary-text');
+    if (editingChapterId === ch.id) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "chapter-edit-input";
+      input.maxLength = 100;
+      input.value = ch.title;
+      input.setAttribute("aria-label", "Chapter title");
 
-  // Transcript Elements
-  const manualSaveTranscriptBtn = document.getElementById('manual-save-transcript-btn');
-  const transcriptSearchInput = document.getElementById('transcript-search-input');
-  const searchMatchCount = document.getElementById('search-match-count');
-  const transcriptList = document.getElementById('transcript-list');
-  const toastContainer = document.getElementById('toast-container');
-
-  // App State
-  let transcriptData = null;
-  let segments = [];
-  let chapters = [];
-  let wavesurfer = null;
-  let isPlaying = false;
-  let isMuted = false;
-  let currentActiveSegmentId = null;
-
-  // Toast Notification Helper
-  function showToast(message, type = 'info') {
-    if (!toastContainer) return;
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
-    toast.textContent = message;
-    toastContainer.appendChild(toast);
-    setTimeout(() => toast.remove(), 3500);
-  }
-
-  // Format Seconds to MM:SS
-  function formatTime(seconds) {
-    if (isNaN(seconds) || seconds === null || seconds === undefined) return '00:00';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-
-  // 1. Fetch Transcript and Audio Metadata from SQLite Backend
-  try {
-    const res = await fetch(`/transcript/${transcriptId}`);
-    const resJson = await res.json();
-
-    if (!resJson.success || !resJson.data) {
-      showToast('Error loading transcript from server.', 'danger');
-      return;
-    }
-
-    transcriptData = resJson.data;
-    segments = transcriptData.segments || [];
-    chapters = transcriptData.chapters || [];
-
-    // Populate Header
-    if (mediaFilenameEl) {
-      mediaFilenameEl.textContent = transcriptData.original_name || transcriptData.filename || 'Audio Recording';
-    }
-
-    initWaveSurfer(transcriptData.audio_url || `/audio/${transcriptId}`);
-    renderTranscript();
-    renderChapters();
-  } catch (err) {
-    showToast('Failed to connect to backend server.', 'danger');
-  }
-
-  // 2. Initialize WaveSurfer Audio Player
-  function initWaveSurfer(audioUrl) {
-    try {
-      wavesurfer = WaveSurfer.create({
-        container: '#waveform',
-        waveColor: '#EE97D8',
-        progressColor: '#8F18A3',
-        cursorColor: '#751286',
-        barWidth: 2,
-        barGap: 1,
-        barRadius: 2,
-        height: 60,
-        url: audioUrl
-      });
-
-      wavesurfer.on('ready', () => {
-        const dur = wavesurfer.getDuration();
-        totalDurationDisplay.textContent = formatTime(dur);
-        activeTimeLabel.textContent = `00:00 / ${formatTime(dur)}`;
-      });
-
-      wavesurfer.on('timeupdate', (currentTime) => {
-        currentTimeDisplay.textContent = formatTime(currentTime);
-        const dur = wavesurfer.getDuration();
-        activeTimeLabel.textContent = `${formatTime(currentTime)} / ${formatTime(dur)}`;
-        highlightActiveSegment(currentTime);
-        highlightActiveChapter(currentTime);
-      });
-
-      wavesurfer.on('play', () => {
-        isPlaying = true;
-        playIcon.style.display = 'none';
-        pauseIcon.style.display = 'inline';
-      });
-
-      wavesurfer.on('pause', () => {
-        isPlaying = false;
-        playIcon.style.display = 'inline';
-        pauseIcon.style.display = 'none';
-      });
-
-      wavesurfer.on('finish', () => {
-        isPlaying = false;
-        playIcon.style.display = 'inline';
-        pauseIcon.style.display = 'none';
-      });
-
-      wavesurfer.on('error', (e) => {
-        console.warn('WaveSurfer notice:', e);
-      });
-    } catch (e) {
-      console.warn('WaveSurfer initialization fallback:', e);
-    }
-  }
-
-  // Play / Pause Controls
-  playPauseBtn.addEventListener('click', () => {
-    if (wavesurfer) wavesurfer.playPause();
-  });
-
-  playbackSpeed.addEventListener('change', (e) => {
-    if (wavesurfer) wavesurfer.setPlaybackRate(parseFloat(e.target.value));
-  });
-
-  volumeSlider.addEventListener('input', (e) => {
-    const val = parseFloat(e.target.value);
-    if (wavesurfer) wavesurfer.setVolume(val);
-    isMuted = (val === 0);
-    muteBtn.textContent = isMuted ? '🔇' : '🔊';
-  });
-
-  if (muteBtn) {
-    muteBtn.addEventListener('click', () => {
-      if (!wavesurfer) return;
-      if (isMuted) {
-        wavesurfer.setVolume(1.0);
-        volumeSlider.value = 1.0;
-        muteBtn.textContent = '🔊';
-        isMuted = false;
-      } else {
-        wavesurfer.setVolume(0.0);
-        volumeSlider.value = 0.0;
-        muteBtn.textContent = '🔇';
-        isMuted = true;
-      }
-    });
-  }
-
-  // 3. Render Interactive Transcript
-  function renderTranscript() {
-    transcriptList.innerHTML = '';
-
-    if (segments.length === 0) {
-      transcriptList.innerHTML = '<div style="color:var(--text-dim); text-align:center; padding:30px;">No speech detected in audio.</div>';
-      return;
-    }
-
-    segments.forEach((seg) => {
-      const card = document.createElement('div');
-      card.className = 'segment-card';
-      card.id = `segment-card-${seg.id}`;
-
-      card.innerHTML = `
-        <div class="segment-header">
-          <span class="segment-timestamp" title="Click to seek audio">⏱️ ${formatTime(seg.start_time)} - ${formatTime(seg.end_time)}</span>
-          <div class="segment-header-actions">
-            <button type="button" class="segment-action-btn delete-btn" title="Delete segment" data-id="${seg.id}">🗑️</button>
-          </div>
-        </div>
-        <div class="segment-text" contenteditable="true" spellcheck="false" data-id="${seg.id}">
-          ${escapeHtml(seg.text)}
-        </div>
-      `;
-
-      // Click timestamp to seek audio
-      const timeStampEl = card.querySelector('.segment-timestamp');
-      if (timeStampEl) {
-        timeStampEl.addEventListener('click', () => {
-          if (wavesurfer) wavesurfer.setTime(seg.start_time);
-        });
-      }
-
-      // Inline text editing
-      const textDiv = card.querySelector('.segment-text');
-      if (textDiv) {
-        textDiv.addEventListener('input', (e) => {
-          seg.text = e.target.innerText;
-        });
-      }
-
-      // Delete action
-      const deleteBtn = card.querySelector('.delete-btn');
-      if (deleteBtn) {
-        deleteBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          handleDeleteSegment(seg.id);
-        });
-      }
-
-      transcriptList.appendChild(card);
-    });
-  }
-
-  // Segment Delete Handler
-  function handleDeleteSegment(segId) {
-    segments = segments.filter(s => s.id !== segId);
-    renderTranscript();
-    showToast('Segment deleted.', 'info');
-  }
-
-  // Highlight Segment during Playback & Auto-scroll
-  function highlightActiveSegment(currentTime) {
-    const activeSeg = segments.find(s => currentTime >= s.start_time && currentTime <= s.end_time);
-
-    if (activeSeg && activeSeg.id !== currentActiveSegmentId) {
-      if (currentActiveSegmentId) {
-        const prevCard = document.getElementById(`segment-card-${currentActiveSegmentId}`);
-        if (prevCard) prevCard.classList.remove('active');
-      }
-
-      currentActiveSegmentId = activeSeg.id;
-      const curCard = document.getElementById(`segment-card-${currentActiveSegmentId}`);
-      if (curCard) {
-        curCard.classList.add('active');
-        curCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    }
-  }
-
-  // 4. Render Chapters Panel
-  function renderChapters() {
-    chaptersList.innerHTML = '';
-
-    if (chapterCountBadge) {
-      chapterCountBadge.textContent = `${chapters.length} chapter${chapters.length === 1 ? '' : 's'}`;
-    }
-    if (chaptersSummaryText) {
-      chaptersSummaryText.textContent = `${chapters.length} timestamp marker${chapters.length === 1 ? '' : 's'}`;
-    }
-
-    if (chapters.length === 0) {
-      chaptersList.innerHTML = `
-        <div class="chapters-empty-state">
-          <span class="empty-icon">📑</span>
-          <p>No chapters yet.<br>Click <strong>+ Add Chapter</strong> to create timestamped markers.</p>
-        </div>
-      `;
-      return;
-    }
-
-    // Sort chapters by start_time
-    chapters.sort((a, b) => a.start_time - b.start_time);
-
-    chapters.forEach((ch, idx) => {
-      const chCard = document.createElement('div');
-      chCard.className = 'chapter-card';
-      chCard.id = `chapter-card-${idx}`;
-
-      chCard.innerHTML = `
-        <span class="chapter-idx-badge">${String(idx + 1).padStart(2, '0')}</span>
-        <input type="text" class="chapter-time-input" value="${formatTime(ch.start_time)}" title="Click to seek audio, or edit time (MM:SS)" data-idx="${idx}">
-        <input type="text" class="chapter-title-input" value="${escapeHtml(ch.title)}" placeholder="Enter chapter title..." title="Edit chapter title" data-idx="${idx}">
-        <div class="chapter-actions">
-          <button type="button" class="chapter-action-btn play-ch-btn" title="Play from this chapter" data-time="${ch.start_time}">▶</button>
-          <button type="button" class="chapter-action-btn delete-ch-btn" title="Delete chapter" data-idx="${idx}">✕</button>
-        </div>
-      `;
-
-      // Click time input to seek & play
-      const timeInput = chCard.querySelector('.chapter-time-input');
-      timeInput.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (wavesurfer) {
-          wavesurfer.setTime(ch.start_time);
-          if (!isPlaying) wavesurfer.play();
+      const saveRename = () => {
+        const cleaned = input.value.trim();
+        if (!cleaned) {
+          showToast(el.chaptersStatus, "Chapter title cannot be empty.", true);
+          input.focus();
+          return;
         }
-      });
-
-      timeInput.addEventListener('change', (e) => {
-        const parts = e.target.value.split(':');
-        if (parts.length === 2) {
-          const m = parseInt(parts[0], 10) || 0;
-          const s = parseInt(parts[1], 10) || 0;
-          ch.start_time = Math.max(0, m * 60 + s);
-          renderChapters();
-          showToast(`Updated timestamp to ${formatTime(ch.start_time)}`, 'info');
-        } else {
-          e.target.value = formatTime(ch.start_time);
+        if (cleaned !== ch.title) {
+          ch.title = cleaned;
+          chaptersDirty = true;
+          showToast(el.chaptersStatus, "Chapter updated. Click Save to persist.");
         }
-      });
-
-      // Edit title
-      const titleInput = chCard.querySelector('.chapter-title-input');
-      titleInput.addEventListener('input', (e) => {
-        ch.title = e.target.value;
-      });
-
-      // Play button
-      const playBtn = chCard.querySelector('.play-ch-btn');
-      playBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (wavesurfer) {
-          wavesurfer.setTime(ch.start_time);
-          wavesurfer.play();
-          showToast(`Playing: ${ch.title}`, 'info');
-        }
-      });
-
-      // Delete chapter
-      const deleteChBtn = chCard.querySelector('.delete-ch-btn');
-      deleteChBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        chapters.splice(idx, 1);
+        editingChapterId = null;
+        updateSaveButtons();
         renderChapters();
-        showToast('Chapter removed.', 'info');
-      });
-
-      chaptersList.appendChild(chCard);
-    });
-  }
-
-  // Highlight active chapter
-  function highlightActiveChapter(currentTime) {
-    if (chapters.length === 0) return;
-    let activeIdx = -1;
-    for (let i = 0; i < chapters.length; i++) {
-      if (currentTime >= chapters[i].start_time) {
-        activeIdx = i;
-      }
-    }
-    document.querySelectorAll('.chapter-card').forEach((el, idx) => {
-      el.classList.toggle('active', idx === activeIdx);
-    });
-  }
-
-  // Add Chapter Button
-  addChapterBtn.addEventListener('click', () => {
-    const curTime = wavesurfer ? Math.floor(wavesurfer.getCurrentTime()) : 0;
-    const newCh = {
-      title: `Chapter ${chapters.length + 1}`,
-      start_time: curTime,
-      end_time: curTime + 60
-    };
-    chapters.push(newCh);
-    renderChapters();
-    showToast(`Added chapter at ${formatTime(curTime)}`, 'success');
-  });
-
-  // 5. Save Actions (Backend API Persistence)
-  async function performSaveTranscript() {
-    try {
-      const payload = {
-        segments: segments.map(s => ({
-          id: s.id,
-          start_time: s.start_time,
-          end_time: s.end_time,
-          text: s.text
-        }))
       };
 
-      const res = await fetch(`/save_transcript/${transcriptId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Transcript saved successfully!', 'success');
-      } else {
-        showToast(data.error || 'Failed to save transcript.', 'danger');
-      }
-    } catch (e) {
-      showToast('Error connecting to backend server.', 'danger');
-    }
-  }
-
-  async function performSaveChapters() {
-    try {
-      const payload = {
-        chapters: chapters.map(ch => ({
-          title: ch.title,
-          start_time: ch.start_time,
-          end_time: ch.end_time
-        }))
+      const cancelRename = () => {
+        editingChapterId = null;
+        updateSaveButtons();
+        renderChapters();
       };
 
-      const res = await fetch(`/save_chapters/${transcriptId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Chapters saved successfully!', 'success');
-      } else {
-        showToast(data.error || 'Failed to save chapters.', 'danger');
-      }
-    } catch (e) {
-      showToast('Error connecting to backend server.', 'danger');
-    }
-  }
-
-  manualSaveTranscriptBtn.addEventListener('click', performSaveTranscript);
-  manualSaveChaptersBtn.addEventListener('click', performSaveChapters);
-
-  // 6. Search Filter in Transcript
-  if (transcriptSearchInput) {
-    transcriptSearchInput.addEventListener('input', (e) => {
-      const query = e.target.value.toLowerCase().trim();
-      let matches = 0;
-
-      document.querySelectorAll('.segment-card').forEach(card => {
-        const textEl = card.querySelector('.segment-text');
-        const text = textEl ? textEl.innerText.toLowerCase() : '';
-
-        if (!query || text.includes(query)) {
-          card.style.display = 'block';
-          if (query && text.includes(query)) matches++;
-        } else {
-          card.style.display = 'none';
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveRename();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          cancelRename();
         }
       });
 
-      if (searchMatchCount) searchMatchCount.textContent = query ? `${matches} matches` : '';
-    });
-  }
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.className = "btn btn-primary btn-sm";
+      okBtn.textContent = "OK";
+      okBtn.addEventListener("click", saveRename);
 
-  // 7. Multi-format Export Handlers (Direct API Downloads including PDF)
-  if (exportBtn) {
-    exportBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      exportDropdown.classList.toggle('show');
-    });
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", cancelRename);
 
-    document.addEventListener('click', () => {
-      exportDropdown.classList.remove('show');
-    });
+      row.append(input, okBtn, cancelBtn);
+      queueMicrotask(() => input.focus());
+    } else {
+      const titleBtn = document.createElement("button");
+      titleBtn.type = "button";
+      titleBtn.className = "chapter-title-btn";
+      titleBtn.textContent = ch.title;
+      titleBtn.addEventListener("click", () => seekTo(ch.start));
 
-    document.querySelectorAll('.dropdown-item').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const type = e.target.getAttribute('data-export');
-        window.location.href = `/api/export/${transcriptId}/${type}`;
-        showToast(`Generating .${type} download...`, 'success');
+      const menuWrap = document.createElement("div");
+      menuWrap.className = "menu-wrapper";
+
+      const dotsBtn = document.createElement("button");
+      dotsBtn.type = "button";
+      dotsBtn.className = "btn-icon";
+      dotsBtn.innerHTML = DOTS_SVG;
+      dotsBtn.setAttribute("aria-label", `Actions for chapter ${ch.title}`);
+
+      const menu = document.createElement("div");
+      menu.className = "dropdown-menu hidden";
+      menu.setAttribute("role", "menu");
+
+      const renameItem = document.createElement("button");
+      renameItem.type = "button";
+      renameItem.className = "dropdown-item";
+      renameItem.textContent = "Rename chapter";
+      renameItem.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAllRowMenus();
+        editingChapterId = ch.id;
+        updateSaveButtons();
+        renderChapters();
       });
+      menu.appendChild(renameItem);
+
+      if (ch.start > 0.05) {
+        const deleteItem = document.createElement("button");
+        deleteItem.type = "button";
+        deleteItem.className = "dropdown-item danger";
+        deleteItem.textContent = "Delete chapter";
+        deleteItem.addEventListener("click", (e) => {
+          e.stopPropagation();
+          closeAllRowMenus();
+          chapters = chapters.filter((item) => item.id !== ch.id);
+          recomputeChapterBounds();
+          chaptersDirty = true;
+          updateSaveButtons();
+          showToast(el.chaptersStatus, "Chapter removed. Click Save to persist.");
+          renderChapters();
+        });
+        menu.appendChild(deleteItem);
+      }
+
+      dotsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const wasOpen = !menu.classList.contains("hidden");
+        closeAllRowMenus();
+        if (!wasOpen) {
+          menu.classList.remove("hidden");
+          openMenuEl = menu;
+        }
+      });
+
+      menuWrap.append(dotsBtn, menu);
+      row.append(titleBtn, menuWrap);
+    }
+
+    el.chaptersList.appendChild(row);
+  }
+  renderWaveformChapterMarkers();
+}
+
+async function saveTranscriptEdits() {
+  if (dirtySegments.size === 0 || isSaving) return true;
+  isSaving = true;
+  updateSaveButtons();
+  showToast(el.transcriptStatus, "Saving transcript edits...");
+
+  const updates = Array.from(dirtySegments.entries()).map(([id, text]) => ({ id, text }));
+  try {
+    const resp = await apiFetch(`/api/transcript/${encodeURIComponent(transcriptId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ segments: updates }),
     });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(el.transcriptStatus, payload?.error?.message || "Failed to save transcript edits.", true);
+      return false;
+    }
+    segments = payload.segments || segments;
+    dirtySegments.clear();
+    showToast(el.transcriptStatus, "Transcript saved.");
+    renderSegments();
+    return true;
+  } catch (_err) {
+    showToast(el.transcriptStatus, "Network error while saving transcript.", true);
+    return false;
+  } finally {
+    isSaving = false;
+    updateSaveButtons();
+  }
+}
+
+async function saveChapterEdits() {
+  if (!chaptersDirty || isSaving) return true;
+  isSaving = true;
+  updateSaveButtons();
+  showToast(el.chaptersStatus, "Saving chapters...");
+
+  try {
+    const resp = await apiFetch(`/api/chapters/${encodeURIComponent(transcriptId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chapters: chapters.map((ch) => ({ id: ch.id, start: ch.start, title: ch.title })),
+      }),
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(el.chaptersStatus, payload?.error?.message || "Failed to save chapters.", true);
+      return false;
+    }
+    chapters = payload.chapters || chapters;
+    chaptersDirty = false;
+    showToast(el.chaptersStatus, "Chapters saved.");
+    renderChapters();
+    return true;
+  } catch (_err) {
+    showToast(el.chaptersStatus, "Network error while saving chapters.", true);
+    return false;
+  } finally {
+    isSaving = false;
+    updateSaveButtons();
+  }
+}
+
+async function saveAllPendingEdits() {
+  if (dirtySegments.size > 0) {
+    const ok = await saveTranscriptEdits();
+    if (!ok) return false;
+  }
+  if (chaptersDirty) {
+    const ok = await saveChapterEdits();
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function activateNativeFallback(audioUrl) {
+  if (usingNativeFallback) return;
+  usingNativeFallback = true;
+  if (ws) {
+    try { ws.destroy(); } catch (_e) {}
+    ws = null;
+  }
+  el.waveform.classList.add("hidden");
+  el.nativeAudio.src = audioUrl;
+  el.nativeAudio.classList.remove("hidden");
+  el.playPauseBtn.disabled = false;
+  el.skipBackBtn.disabled = false;
+  el.skipFwdBtn.disabled = false;
+
+  el.nativeAudio.addEventListener("timeupdate", () => syncPlaybackUI(el.nativeAudio.currentTime || 0));
+  el.nativeAudio.addEventListener("seeking", () => syncPlaybackUI(el.nativeAudio.currentTime || 0));
+  el.nativeAudio.addEventListener("play", () => updatePlayButtonUI(true));
+  el.nativeAudio.addEventListener("pause", () => updatePlayButtonUI(false));
+  el.nativeAudio.addEventListener("ended", () => updatePlayButtonUI(false));
+}
+
+function initPlayer(data) {
+  if (ws) {
+    ws.destroy();
+    ws = null;
+  }
+  usingNativeFallback = false;
+  el.waveform.classList.remove("hidden");
+  el.nativeAudio.classList.add("hidden");
+
+  const resolvedAudioUrl = apiUrl(data.audio_url);
+  const options = {
+    container: "#waveform",
+    url: resolvedAudioUrl,
+    waveColor: "#B9BFAA",
+    progressColor: "#71804A",
+    cursorColor: "#192B16",
+    cursorWidth: 2,
+    barWidth: 2,
+    barGap: 2,
+    height: 88,
+    normalize: true,
+  };
+
+  if (Array.isArray(data.peaks) && data.peaks.length > 0 && data.duration > 0) {
+    options.peaks = data.peaks;
+    options.duration = data.duration;
   }
 
-  // 8. Shortcuts: Space to Play/Pause, Ctrl+S to Save
-  document.addEventListener('keydown', (e) => {
-    const isEditing = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable;
+  try {
+    ws = WaveSurfer.create(options);
+  } catch (_err) {
+    activateNativeFallback(resolvedAudioUrl);
+    return;
+  }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      performSaveTranscript();
-      performSaveChapters();
+  ws.on("ready", () => {
+    el.playPauseBtn.disabled = false;
+    el.skipBackBtn.disabled = false;
+    el.skipFwdBtn.disabled = false;
+    el.totalTime.textContent = formatTime(getDurationSeconds());
+    syncPlaybackUI(0);
+  });
+
+  ws.on("timeupdate", (t) => syncPlaybackUI(t));
+  ws.on("seeking", (t) => syncPlaybackUI(t));
+  ws.on("play", () => updatePlayButtonUI(true));
+  ws.on("pause", () => updatePlayButtonUI(false));
+  ws.on("finish", () => updatePlayButtonUI(false));
+  ws.on("error", () => activateNativeFallback(resolvedAudioUrl));
+}
+
+async function handleExport(fmt) {
+  closeAllRowMenus();
+
+  if (editingSegmentId !== null || editingChapterId !== null) {
+    showToast(el.transcriptStatus, "Finish or cancel your active inline edit before exporting.", true);
+    return;
+  }
+
+  if (dirtySegments.size > 0 || chaptersDirty) {
+    const saveFirst = window.confirm(
+      "You have unsaved edits. Save your changes to SQLite before exporting?"
+    );
+    if (!saveFirst) return;
+    const saved = await saveAllPendingEdits();
+    if (!saved) return;
+  }
+
+  const resp = await apiFetch(`/api/export/${encodeURIComponent(transcriptId)}/${encodeURIComponent(fmt)}`);
+  if (!resp.ok) {
+    const errPayload = await resp.json().catch(() => ({}));
+    showToast(el.transcriptStatus, errPayload?.error?.message || "Export failed.", true);
+    return;
+  }
+
+  const warning = resp.headers.get("X-Audixa-Warning");
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = /filename\*?=(?:UTF-8''|"?)([^";]+)/i.exec(disp);
+  const filename = match ? decodeURIComponent(match[1].replace(/"/g, "")) : `audixa.${fmt}`;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+
+  if (warning) {
+    showToast(el.chaptersStatus, `Exported YouTube chapters. Note: ${warning}`);
+  } else {
+    showToast(el.transcriptStatus, `Exported ${filename}`);
+  }
+}
+
+async function loadWorkspace() {
+  if (!transcriptId) {
+    el.loading.classList.add("hidden");
+    el.loadError.textContent = "Invalid or missing recording ID.";
+    el.loadError.classList.remove("hidden");
+    return;
+  }
+  try {
+    await ensureSession().catch(() => {});
+    const resp = await apiFetch(`/api/transcript/${encodeURIComponent(transcriptId)}`);
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      el.loading.classList.add("hidden");
+      el.loadError.textContent = payload?.error?.message || "Could not load transcript.";
+      el.loadError.classList.remove("hidden");
       return;
     }
 
-    if (!isEditing && e.code === 'Space') {
-      e.preventDefault();
-      if (wavesurfer) wavesurfer.playPause();
-    }
-  });
+    transcriptData = payload;
+    segments = payload.segments || [];
+    chapters = payload.chapters || [];
 
-  // Utility Helpers
-  function escapeHtml(text) {
-    if (!text) return '';
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    document.title = `${payload.original_name} — Audixa Editor`;
+    el.editorFilename.textContent = payload.original_name;
+    el.editorFilename.title = payload.original_name;
+    const modeLabel = payload.mode === "song" ? "Song / Lyrics" : "Transcript";
+    const langCode = payload.detected_language || payload.requested_language || "auto";
+    const langLabel = LANGUAGE_NAMES[langCode] || langCode;
+    el.workspaceSubmeta.textContent = `${modeLabel} • ${formatTime(payload.duration)} • ${langLabel}`;
+    el.totalTime.textContent = formatTime(payload.duration);
+
+    el.retranscribeLang.value = payload.requested_language || "auto";
+    el.retranscribeMode.value = payload.mode || "speech";
+
+    el.loading.classList.add("hidden");
+    el.workspace.classList.remove("hidden");
+
+    renderChapters();
+    renderSegments();
+    updateSaveButtons();
+    initPlayer(payload);
+  } catch (_err) {
+    el.loading.classList.add("hidden");
+    el.loadError.textContent = "Failed to connect to transcription server.";
+    el.loadError.classList.remove("hidden");
+  }
+}
+
+// Player & transport controls
+el.playPauseBtn.addEventListener("click", togglePlayPause);
+el.skipBackBtn.addEventListener("click", () => seekTo(getCurrentTimeSeconds() - 15));
+el.skipFwdBtn.addEventListener("click", () => seekTo(getCurrentTimeSeconds() + 15));
+
+el.speedSelect.addEventListener("change", () => {
+  const rate = Number(el.speedSelect.value) || 1;
+  if (usingNativeFallback) el.nativeAudio.playbackRate = rate;
+  else if (ws) ws.setPlaybackRate(rate, true);
+});
+
+el.volumeSlider.addEventListener("input", () => {
+  const vol = Number(el.volumeSlider.value);
+  if (vol > 0) lastVolume = vol;
+  if (usingNativeFallback) {
+    el.nativeAudio.volume = vol;
+    el.nativeAudio.muted = vol === 0;
+  } else if (ws) {
+    ws.setVolume(vol);
+    ws.setMuted(vol === 0);
   }
 });
+
+el.muteBtn.addEventListener("click", () => {
+  const currentMuted = usingNativeFallback ? el.nativeAudio.muted : ws ? ws.getMuted() : false;
+  if (currentMuted) {
+    const restore = lastVolume > 0 ? lastVolume : 1;
+    el.volumeSlider.value = String(restore);
+    if (usingNativeFallback) {
+      el.nativeAudio.muted = false;
+      el.nativeAudio.volume = restore;
+    } else if (ws) {
+      ws.setMuted(false);
+      ws.setVolume(restore);
+    }
+  } else {
+    el.volumeSlider.value = "0";
+    if (usingNativeFallback) el.nativeAudio.muted = true;
+    else if (ws) ws.setMuted(true);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  const tag = document.activeElement?.tagName?.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (e.code === "Space") {
+    e.preventDefault();
+    togglePlayPause();
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    seekTo(getCurrentTimeSeconds() - 5);
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    seekTo(getCurrentTimeSeconds() + 5);
+  }
+});
+
+// Chapters interactions
+el.addChapterBtn.addEventListener("click", () => {
+  el.addChapterForm.classList.remove("hidden");
+  el.newChapterTitle.value = "";
+  el.newChapterTitle.focus();
+});
+
+el.cancelAddChapterBtn.addEventListener("click", () => {
+  el.addChapterForm.classList.add("hidden");
+});
+
+el.addChapterForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const title = el.newChapterTitle.value.trim();
+  if (!title) {
+    showToast(el.chaptersStatus, "Please enter a chapter title.", true);
+    return;
+  }
+  const t = Math.round(getCurrentTimeSeconds() * 1000) / 1000;
+  const dur = getDurationSeconds();
+  if (t >= dur) {
+    showToast(el.chaptersStatus, "Cannot add a chapter at or past the end of audio.", true);
+    return;
+  }
+  if (chapters.some((ch) => Math.abs(ch.start - t) < 0.1)) {
+    showToast(el.chaptersStatus, "A chapter marker already exists within 0.1 seconds of this time.", true);
+    return;
+  }
+
+  chapters.push({
+    id: crypto.randomUUID(),
+    start: t,
+    end: dur,
+    title: title.slice(0, 100),
+  });
+  recomputeChapterBounds();
+  chaptersDirty = true;
+  el.addChapterForm.classList.add("hidden");
+  updateSaveButtons();
+  showToast(el.chaptersStatus, "Chapter added. Click Save to persist.");
+  renderChapters();
+});
+
+el.chaptersMenuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const wasOpen = !el.chaptersMenu.classList.contains("hidden");
+  closeAllRowMenus();
+  if (!wasOpen) {
+    el.chaptersMenu.classList.remove("hidden");
+    el.chaptersMenuBtn.setAttribute("aria-expanded", "true");
+  }
+});
+
+el.saveChaptersMenuBtn.addEventListener("click", () => {
+  closeAllRowMenus();
+  saveChapterEdits();
+});
+
+el.regenChaptersBtn.addEventListener("click", async () => {
+  closeAllRowMenus();
+  if (dirtySegments.size > 0) {
+    const saveFirst = window.confirm(
+      "You have unsaved transcript edits. Save transcript changes before regenerating chapters?"
+    );
+    if (!saveFirst) return;
+    const saved = await saveTranscriptEdits();
+    if (!saved) return;
+  }
+
+  const msg = chaptersDirty
+    ? "Discard unsaved chapter edits and regenerate automatic chapters?"
+    : "Replace current chapters with automatically detected chapters from the latest transcript?";
+  if (!window.confirm(msg)) return;
+
+  isSaving = true;
+  updateSaveButtons();
+  try {
+    const resp = await apiFetch(`/api/chapters/${encodeURIComponent(transcriptId)}/regenerate`, {
+      method: "POST",
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(el.chaptersStatus, payload?.error?.message || "Failed to regenerate chapters.", true);
+      return;
+    }
+    chapters = payload.chapters || [];
+    chaptersDirty = false;
+    editingChapterId = null;
+    showToast(el.chaptersStatus, "Chapters regenerated from latest transcript.");
+    renderChapters();
+  } finally {
+    isSaving = false;
+    updateSaveButtons();
+  }
+});
+
+// Save pill & transcript toolbar
+el.saveStatusPill.addEventListener("click", () => {
+  if (dirtySegments.size > 0 || chaptersDirty) {
+    saveAllPendingEdits();
+  }
+});
+
+el.saveTranscriptBtn.addEventListener("click", saveTranscriptEdits);
+
+el.copyTranscriptBtn.addEventListener("click", async () => {
+  const plainText = segments.map((s) => s.text).join("\n");
+  try {
+    await navigator.clipboard.writeText(plainText);
+    showToast(el.transcriptStatus, "Copied transcript text to clipboard.");
+  } catch (_err) {
+    showToast(el.transcriptStatus, "Could not access clipboard. Use Export > Plain Text instead.", true);
+  }
+});
+
+// Search & navigation
+el.searchInput.addEventListener("input", () => {
+  searchQuery = el.searchInput.value;
+  el.clearSearchBtn.classList.toggle("hidden", searchQuery.length === 0);
+  renderSegments();
+});
+
+el.searchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && matchElements.length > 0) {
+    e.preventDefault();
+    focusMatchAt(e.shiftKey ? currentMatchIndex - 1 : currentMatchIndex + 1);
+  }
+});
+
+el.prevMatchBtn.addEventListener("click", () => {
+  if (matchElements.length > 0) focusMatchAt(currentMatchIndex - 1);
+});
+
+el.nextMatchBtn.addEventListener("click", () => {
+  if (matchElements.length > 0) focusMatchAt(currentMatchIndex + 1);
+});
+
+el.clearSearchBtn.addEventListener("click", () => {
+  searchQuery = "";
+  el.searchInput.value = "";
+  el.clearSearchBtn.classList.add("hidden");
+  renderSegments();
+  el.searchInput.focus();
+});
+
+el.followPlaybackToggle.addEventListener("change", () => {
+  followPlayback = el.followPlaybackToggle.checked;
+});
+
+// Export dropdown
+el.exportMenuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const wasOpen = !el.exportMenu.classList.contains("hidden");
+  closeAllRowMenus();
+  if (!wasOpen) {
+    el.exportMenu.classList.remove("hidden");
+    el.exportMenuBtn.setAttribute("aria-expanded", "true");
+  }
+});
+
+el.exportMenu.addEventListener("click", (e) => {
+  const item = e.target.closest(".export-item");
+  if (item) handleExport(item.dataset.fmt);
+});
+
+document.addEventListener("click", () => {
+  closeAllRowMenus();
+});
+
+// Re-transcribe modal
+el.openRetranscribeBtn.addEventListener("click", () => {
+  el.retranscribeModal.classList.remove("hidden");
+});
+
+el.retranscribeConfirmBtn.addEventListener("click", async () => {
+  if (hasUnsavedChanges()) {
+    const proceed = window.confirm(
+      "You have unsaved edits. Re-transcribing will overwrite the current transcript and chapters. Continue?"
+    );
+    if (!proceed) return;
+  }
+
+  el.retranscribeConfirmBtn.disabled = true;
+  try {
+    const resp = await apiFetch(`/api/retry/${encodeURIComponent(transcriptId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        language: el.retranscribeLang.value,
+        mode: el.retranscribeMode.value,
+      }),
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      el.retranscribeModal.classList.add("hidden");
+      showToast(el.transcriptStatus, payload?.error?.message || "Could not start re-transcription.", true);
+      return;
+    }
+    dirtySegments.clear();
+    chaptersDirty = false;
+    window.location.href = `/?job=${encodeURIComponent(transcriptId)}`;
+  } finally {
+    el.retranscribeConfirmBtn.disabled = false;
+  }
+});
+
+// Navigation & unload guards
+document.querySelectorAll("#upload-new-link, .js-nav-home, .js-nav-recordings").forEach((link) => {
+  link.addEventListener("click", (e) => {
+    if (hasUnsavedChanges()) {
+      if (!window.confirm("You have unsaved edits. Leave without saving?")) {
+        e.preventDefault();
+      }
+    }
+  });
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (hasUnsavedChanges()) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+loadWorkspace();

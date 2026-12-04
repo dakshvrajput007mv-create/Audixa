@@ -1,0 +1,43 @@
+# Render Blueprint for Audixa Backend
+# Note: Connecting/applying this Blueprint in Render provisions a paid Standard instance ($25/mo)
+# + Persistent Disk ($0.25/GB/mo) because Faster-Whisper small CPU INT8 peaks at ~706-993 MB RAM
+# and exceeds Render Free/Starter 512 MB RAM limits. Review pricing before confirming deploy.
+
+services:
+  - type: web
+    name: audixa-backend
+    runtime: docker
+    region: singapore
+    plan: standard
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    numInstances: 1
+    disk:
+      name: audixa-data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: AUDIXA_ENV
+        value: production
+      - key: AUDIXA_SECRET_KEY
+        generateValue: true
+      - key: AUDIXA_DATA_DIR
+        value: /data
+      - key: DATABASE_PATH
+        value: /data/audixa.db
+      - key: AUDIXA_MEDIA_DIR
+        value: /data/processed
+      - key: AUDIXA_CACHE_DIR
+        value: /data/cache
+      - key: MODEL_CACHE_DIR
+        value: /data/models
+      - key: AUDIXA_AUTO_DOWNLOAD_MODEL
+        value: "1"
+      - key: AUDIXA_ALLOW_LEGACY_LOCAL
+        value: "0"
+      - key: AUDIXA_RETENTION_HOURS
+        value: "24"
+      - key: AUDIXA_MAX_STORAGE_BYTES
+        value: "3500000000"
+      - key: AUDIXA_ALLOWED_ORIGINS
+        sync: false

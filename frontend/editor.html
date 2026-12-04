@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Audixa Editor</title>
+  <link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body data-transcript-id="">
+  <div class="app-shell">
+    <header class="site-header">
+  <a class="brand js-nav-home" href="/">Audixa</a>
+  <nav class="nav-links" aria-label="Main navigation">
+    <a class="nav-link js-nav-home " href="/">Home</a>
+    <a class="nav-link js-nav-recordings active" href="/#recent-recordings">Recordings</a>
+    <button id="nav-about-btn" class="nav-link" type="button">About</button>
+    <button id="nav-help-btn" class="nav-link" type="button">Help</button>
+  </nav>
+</header>
+
+<div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="about-modal-title" class="modal-title">About Audixa</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="about-modal" aria-label="Close About dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p><strong>Audixa</strong> is an offline-first Audio / Podcast Transcript &amp; Chapter Marker application built for local speech transcription, topic-aware chapter navigation, and multi-format export.</p>
+      <ul>
+        <li><strong>Core AI:</strong> Pretrained multilingual Faster-Whisper (<code>small</code>, CPU INT8)</li>
+        <li><strong>Media &amp; Storage:</strong> FFmpeg / FFprobe standardization and local SQLite3 persistence</li>
+        <li><strong>Hybrid Chapters:</strong> Combines TF-IDF vocabulary shifts across transcript windows with pause gaps</li>
+        <li><strong>Privacy:</strong> Runs locally on <code>127.0.0.1</code> with zero cloud uploads or paid APIs</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="help-modal-title" class="modal-title">Help &amp; Shortcuts</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="help-modal" aria-label="Close Help dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <ul>
+        <li><strong>Supported formats:</strong> MP3, WAV, MP4, M4A, AAC, FLAC, OGG (max 100 MiB, 60 minutes)</li>
+        <li><strong>Speech vs. Song mode:</strong> Use <em>Speech / Podcast</em> for talks, lectures, and podcasts; choose <em>Song / Lyrics</em> with an explicit language (e.g. Hindi) for singing</li>
+        <li><strong>Editor shortcuts:</strong> <code>Space</code> Play/Pause, <code>←</code>/<code>→</code> Seek ±5s, <code>Ctrl+Enter</code> Apply inline edit</li>
+        <li><strong>Exports:</strong> Download persisted edits as TXT, SRT, VTT, Markdown, JSON, or YouTube chapters</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    function openModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.remove("hidden");
+    }
+    function closeModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    }
+    var aboutBtn = document.getElementById("nav-about-btn");
+    var helpBtn = document.getElementById("nav-help-btn");
+    if (aboutBtn) aboutBtn.addEventListener("click", function () { openModal("about-modal"); });
+    if (helpBtn) helpBtn.addEventListener("click", function () { openModal("help-modal"); });
+    document.querySelectorAll(".js-close-modal").forEach(function (btn) {
+      btn.addEventListener("click", function () { closeModal(btn.dataset.modal); });
+    });
+    document.querySelectorAll(".modal-backdrop").forEach(function (bg) {
+      bg.addEventListener("click", function (e) {
+        if (e.target === bg) bg.classList.add("hidden");
+      });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop").forEach(function (bg) { bg.classList.add("hidden"); });
+      }
+    });
+  })();
+</script>
+
+
+    <!-- Workspace Information Bar -->
+    <div class="workspace-info-bar">
+      <div class="workspace-info-left">
+        <a id="upload-new-link" class="back-link" href="/">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          <span>Back</span>
+        </a>
+        <div class="v-divider" aria-hidden="true"></div>
+        <span class="icon-box icon-box-sm" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
+          </svg>
+        </span>
+        <div class="workspace-file-meta">
+          <h1 id="editor-filename" class="workspace-filename" title="">Loading recording...</h1>
+          <div id="workspace-submeta" class="workspace-submeta tabular">Transcript &bull; --:--</div>
+        </div>
+      </div>
+
+      <div class="workspace-info-right">
+        <button id="save-status-pill" class="save-status-pill saved" type="button" title="Save status">
+          <svg id="save-check-icon" class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="8.5 12.5 11 15 15.5 9.5"/>
+          </svg>
+          <span id="save-status-text">Saved</span>
+        </button>
+
+        <button id="open-retranscribe-btn" class="btn btn-sm" type="button" title="Re-transcribe with another language or mode">
+          Re-transcribe
+        </button>
+
+        <div class="export-wrapper">
+          <button id="export-menu-btn" class="btn btn-primary btn-sm" type="button" aria-haspopup="true" aria-expanded="false">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Export</span>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+          <div id="export-menu" class="dropdown-menu hidden" role="menu" aria-label="Export formats">
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="txt">
+              <span>Plain Text</span><span class="dropdown-ext">.TXT</span>
+            </button>
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="srt">
+              <span>SubRip Subtitles</span><span class="dropdown-ext">.SRT</span>
+            </button>
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="vtt">
+              <span>WebVTT Captions</span><span class="dropdown-ext">.VTT</span>
+            </button>
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="md">
+              <span>Markdown Notes</span><span class="dropdown-ext">.MD</span>
+            </button>
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="json">
+              <span>Structured Data</span><span class="dropdown-ext">.JSON</span>
+            </button>
+            <button class="dropdown-item export-item" type="button" role="menuitem" data-fmt="youtube">
+              <span>YouTube Chapters</span><span class="dropdown-ext">00:00 TXT</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <main>
+      <div id="editor-loading" class="editor-card" style="margin-top:20px;" aria-live="polite">
+        Loading synchronized workspace...
+      </div>
+
+      <div id="editor-load-error" class="inline-error hidden" role="alert"></div>
+
+      <!-- Three-Panel Two-Column Workspace (43% / 57%) -->
+      <div id="editor-workspace" class="editor-grid hidden">
+        <div class="editor-left-col">
+          <!-- Upper-Left: Audio Waveform & Transport -->
+          <section class="editor-card" aria-label="Audio waveform and player">
+            <div class="waveform-box">
+              <div id="waveform"></div>
+              <div id="chapter-markers-bar" class="chapter-markers-bar" aria-label="Chapter positions on waveform"></div>
+              <audio id="native-audio" class="native-audio-fallback hidden" controls preload="metadata"></audio>
+              <div class="waveform-times tabular">
+                <span id="current-time">00:00</span>
+                <span id="total-time">00:00</span>
+              </div>
+            </div>
+
+            <div class="player-controls-row">
+              <div class="transport-group">
+                <button id="skip-back-btn" class="skip-btn tabular" type="button" disabled title="Skip backward 15 seconds" aria-label="Skip backward 15 seconds">
+                  -15
+                </button>
+                <button id="play-pause-btn" class="play-circle-btn" type="button" disabled aria-label="Play or pause audio">
+                  <svg id="play-icon" class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="7 4 20 12 7 20 7 4"/>
+                  </svg>
+                  <svg id="pause-icon" class="icon hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="4" width="4" height="16"/>
+                    <rect x="14" y="4" width="4" height="16"/>
+                  </svg>
+                </button>
+                <button id="skip-fwd-btn" class="skip-btn tabular" type="button" disabled title="Skip forward 15 seconds" aria-label="Skip forward 15 seconds">
+                  +15
+                </button>
+              </div>
+
+              <div class="v-divider" style="height:28px;" aria-hidden="true"></div>
+
+              <div class="audio-options-group">
+                <label class="sr-only" for="speed-select">Playback speed</label>
+                <select id="speed-select" class="speed-select" aria-label="Playback speed">
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2.0x</option>
+                </select>
+
+                <div class="volume-group">
+                  <button id="mute-btn" class="btn-icon" type="button" aria-label="Mute or unmute audio">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                    </svg>
+                  </button>
+                  <label class="sr-only" for="volume-slider">Volume</label>
+                  <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="1">
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Lower-Left: Chapters Panel -->
+          <section class="editor-card chapters-card" aria-label="Chapters">
+            <div class="card-head">
+              <div class="card-head-left">
+                <span class="icon-box icon-box-sm" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+                    <polyline points="2 17 12 22 22 17"/>
+                    <polyline points="2 12 12 17 22 12"/>
+                  </svg>
+                </span>
+                <div>
+                  <h2 class="card-title">Chapters</h2>
+                  <p class="card-subtitle">Organize your transcript into time-stamped chapters.</p>
+                </div>
+              </div>
+
+              <div class="chapters-head-actions">
+                <button id="add-chapter-btn" class="btn btn-soft btn-sm" type="button">+ Add Chapter</button>
+                <div class="menu-wrapper">
+                  <button id="chapters-menu-btn" class="btn-icon" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Chapter options">
+                    <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>
+                    </svg>
+                  </button>
+                  <div id="chapters-menu" class="dropdown-menu hidden" role="menu">
+                    <button id="regen-chapters-btn" class="dropdown-item" type="button" role="menuitem">Regenerate chapters</button>
+                    <button id="save-chapters-menu-btn" class="dropdown-item" type="button" role="menuitem">Save chapters</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <form id="add-chapter-form" class="add-chapter-form hidden">
+              <input
+                id="new-chapter-title"
+                class="text-input"
+                type="text"
+                maxlength="100"
+                placeholder="Chapter title at current playhead"
+                aria-label="New chapter title"
+              >
+              <button class="btn btn-primary btn-sm" type="submit">Add</button>
+              <button id="cancel-add-chapter-btn" class="btn btn-sm" type="button">Cancel</button>
+            </form>
+
+            <div id="chapters-status" class="status-toast hidden" aria-live="polite"></div>
+            <div id="chapters-list" class="chapters-list"></div>
+          </section>
+        </div>
+
+        <!-- Right Column: Document-Style Transcript Editor -->
+        <section class="editor-card transcript-card" aria-label="Transcript Editor">
+          <div class="card-head">
+            <div class="card-head-left">
+              <span class="icon-box icon-box-sm" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                  <line x1="16" y1="13" x2="8" y2="13"/>
+                  <line x1="16" y1="17" x2="8" y2="17"/>
+                </svg>
+              </span>
+              <div>
+                <h2 class="card-title">Transcript Editor</h2>
+                <p class="card-subtitle">Review, edit, and refine your transcript.</p>
+              </div>
+            </div>
+
+            <div class="transcript-head-right">
+              <div class="search-box">
+                <svg class="icon icon-sm search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input
+                  id="search-input"
+                  class="search-input"
+                  type="search"
+                  placeholder="Search in transcript..."
+                  aria-label="Search in transcript"
+                >
+                <button id="clear-search-btn" class="btn-icon search-clear hidden" type="button" aria-label="Clear search">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transcript-subtoolbar">
+            <div class="subtoolbar-left">
+              <label class="follow-toggle">
+                <input id="follow-playback-toggle" type="checkbox" checked>
+                <span>Follow playback</span>
+              </label>
+              <span id="match-count" class="tabular"></span>
+              <div id="search-nav" class="hidden" style="display:inline-flex; gap:2px;">
+                <button id="prev-match-btn" class="btn-icon" type="button" title="Previous match" aria-label="Previous search match">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="18 15 12 9 6 15"/>
+                  </svg>
+                </button>
+                <button id="next-match-btn" class="btn-icon" type="button" title="Next match" aria-label="Next search match">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="subtoolbar-right">
+              <button id="copy-transcript-btn" class="btn btn-sm" type="button">Copy text</button>
+              <button id="save-transcript-btn" class="btn btn-primary btn-sm" type="button" disabled>Save transcript</button>
+            </div>
+          </div>
+
+          <div id="transcript-status" class="status-toast hidden" aria-live="polite"></div>
+          <div id="segments-list" class="segments-list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Re-transcribe Modal -->
+  <div id="retranscribe-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="retranscribe-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="retranscribe-modal-title" class="modal-title">Re-transcribe recording</h2>
+        <button class="btn-icon js-close-modal" type="button" data-modal="retranscribe-modal" aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0;">Choose a speech language or audio profile to regenerate the transcript and chapters locally.</p>
+        <div class="upload-fields">
+          <div class="field-group">
+            <label class="field-label" for="retranscribe-lang">Speech language</label>
+            <select id="retranscribe-lang" class="select-input">
+              <option value="auto">Auto-detect (Hinglish / Mixed)</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+              <option value="hinglish">Hinglish (experimental)</option>
+              <option value="mr">Marathi</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="retranscribe-mode">Audio type</label>
+            <select id="retranscribe-mode" class="select-input">
+              <option value="speech">General (Speech, Podcast, Lecture, etc.)</option>
+              <option value="song">Song / Lyrics (Vocals &amp; Music)</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:18px; display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-sm js-close-modal" type="button" data-modal="retranscribe-modal">Cancel</button>
+          <button id="retranscribe-confirm-btn" class="btn btn-primary btn-sm" type="button">Start Re-transcription</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/js/config.js"></script>
+  <script type="module" src="/assets/js/editor.js"></script>
+</body>
+</html>

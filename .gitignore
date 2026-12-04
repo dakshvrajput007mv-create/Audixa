@@ -1,60 +1,33 @@
-# Python
+# Python & Virtual Environments
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 *$py.class
-*.so
-.Python
-env/
-venv/
-.venv/
-backend/venv/
-backend/__pycache__/
-models_cache/
-node_modules/
-**/node_modules/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+.pytest_cache/
 
-# Database & Local Uploads
-audixa.db
-backend/audixa.db
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.secret_key
+
+# Local AI model weights & HuggingFace caches
+models/
+
+# Runtime SQLite database, uploads, media, and caches
+data/
 *.db
-uploads/*
-!uploads/.gitkeep
-backend/uploads/*
-!backend/uploads/.gitkeep
-backend/*.mp3
-*.mp3
-*.wav
-*.m4a
-*.mp4
-*.webm
-*.flac
-*.ogg
+*.db-wal
+*.db-shm
+uploads/
 
-# IDE / OS
-.vscode/
-.idea/
-*.swp
-*.swo
+# Frontend build outputs
+frontend/dist/
+frontend/node_modules/
+frontend/.vercel/
+
+# Local scratch & OS artifacts
 .DS_Store
 Thumbs.db
-.gemini/
-
-# Frontend / Node (if applicable)
-frontend/node_modules/
-frontend/dist/
-*.zip
+*.log

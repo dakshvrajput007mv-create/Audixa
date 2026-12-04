@@ -1,0 +1,82 @@
+<header class="site-header">
+  <a class="brand js-nav-home" href="{{ url_for('index') }}">Audixa</a>
+  <nav class="nav-links" aria-label="Main navigation">
+    <a class="nav-link js-nav-home {% if active_nav == 'home' %}active{% endif %}" href="{{ url_for('index') }}">Home</a>
+    <a class="nav-link js-nav-recordings {% if active_nav == 'recordings' %}active{% endif %}" href="{{ url_for('index') }}#recent-recordings">Recordings</a>
+    <button id="nav-about-btn" class="nav-link" type="button">About</button>
+    <button id="nav-help-btn" class="nav-link" type="button">Help</button>
+  </nav>
+</header>
+
+<div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="about-modal-title" class="modal-title">About Audixa</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="about-modal" aria-label="Close About dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p><strong>Audixa</strong> is an offline-first Audio / Podcast Transcript &amp; Chapter Marker application built for local speech transcription, topic-aware chapter navigation, and multi-format export.</p>
+      <ul>
+        <li><strong>Core AI:</strong> Pretrained multilingual Faster-Whisper (<code>small</code>, CPU INT8)</li>
+        <li><strong>Media &amp; Storage:</strong> FFmpeg / FFprobe standardization and local SQLite3 persistence</li>
+        <li><strong>Hybrid Chapters:</strong> Combines TF-IDF vocabulary shifts across transcript windows with pause gaps</li>
+        <li><strong>Privacy:</strong> Runs locally on <code>127.0.0.1</code> with zero cloud uploads or paid APIs</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="help-modal-title" class="modal-title">Help &amp; Shortcuts</h2>
+      <button class="btn-icon js-close-modal" type="button" data-modal="help-modal" aria-label="Close Help dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <ul>
+        <li><strong>Supported formats:</strong> MP3, WAV, MP4, M4A, AAC, FLAC, OGG (max 100 MiB, 60 minutes)</li>
+        <li><strong>Speech vs. Song mode:</strong> Use <em>Speech / Podcast</em> for talks, lectures, and podcasts; choose <em>Song / Lyrics</em> with an explicit language (e.g. Hindi) for singing</li>
+        <li><strong>Editor shortcuts:</strong> <code>Space</code> Play/Pause, <code>←</code>/<code>→</code> Seek ±5s, <code>Ctrl+Enter</code> Apply inline edit</li>
+        <li><strong>Exports:</strong> Download persisted edits as TXT, SRT, VTT, Markdown, JSON, or YouTube chapters</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    function openModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.remove("hidden");
+    }
+    function closeModal(id) {
+      var el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    }
+    var aboutBtn = document.getElementById("nav-about-btn");
+    var helpBtn = document.getElementById("nav-help-btn");
+    if (aboutBtn) aboutBtn.addEventListener("click", function () { openModal("about-modal"); });
+    if (helpBtn) helpBtn.addEventListener("click", function () { openModal("help-modal"); });
+    document.querySelectorAll(".js-close-modal").forEach(function (btn) {
+      btn.addEventListener("click", function () { closeModal(btn.dataset.modal); });
+    });
+    document.querySelectorAll(".modal-backdrop").forEach(function (bg) {
+      bg.addEventListener("click", function (e) {
+        if (e.target === bg) bg.classList.add("hidden");
+      });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop").forEach(function (bg) { bg.classList.add("hidden"); });
+      }
+    });
+  })();
+</script>

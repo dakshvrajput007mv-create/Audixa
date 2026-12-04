@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node build.mjs",
+  "outputDirectory": "dist",
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "rewrites": [
+    {
+      "source": "/editor/:id",
+      "destination": "/editor.html"
+    },
+    {
+      "source": "/editor",
+      "destination": "/editor.html"
+    }
+  ]
+}
