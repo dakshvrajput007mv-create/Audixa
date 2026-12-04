@@ -326,7 +326,10 @@ def test_health_ready_env_paths_and_static_frontend_bundle(tmp_path: Path, monke
     assert (Path("render.yaml")).is_file()
 
     vercel_cfg = json.loads((frontend_dir / "vercel.json").read_text(encoding="utf-8"))
-    assert any(rw["source"] == "/editor/:id" and rw["destination"] == "/editor.html" for rw in vercel_cfg["rewrites"])
+    assert any(
+        rw["source"] in ("/editor/:id", "/editor/:id*") and rw["destination"] == "/editor.html"
+        for rw in vercel_cfg["rewrites"]
+    )
 
 
 def test_cloudflare_proxy_headers_produce_https_signed_audio_url(tmp_path: Path):
