@@ -38,10 +38,15 @@ export function saveSessionToken(token) {
 }
 
 let sessionPromise = null;
+let serverMaxFileBytes = 100 * 1024 * 1024;
+
+export function getMaxFileBytes() {
+  return serverMaxFileBytes;
+}
 
 export async function ensureSession(forceRefresh = false) {
   const existing = getSessionToken();
-  if (existing && !forceRefresh) {
+  if (existing && !forceRefresh && sessionPromise === null && ensureSession._bootstrapped) {
     return existing;
   }
   if (sessionPromise && !forceRefresh) {
@@ -61,11 +66,15 @@ export async function ensureSession(forceRefresh = false) {
       throw new Error(`Session initialization failed (${resp.status})`);
     }
     const data = await resp.json();
+    if (data && Number.isFinite(data.max_file_bytes) && data.max_file_bytes > 0) {
+      serverMaxFileBytes = data.max_file_bytes;
+    }
+    ensureSession._bootstrapped = true;
     if (data && data.session_token) {
       saveSessionToken(data.session_token);
       return data.session_token;
     }
-    return "";
+    return existing || "";
   })();
 
   try {

@@ -327,3 +327,63 @@ def test_health_ready_env_paths_and_static_frontend_bundle(tmp_path: Path, monke
 
     vercel_cfg = json.loads((frontend_dir / "vercel.json").read_text(encoding="utf-8"))
     assert any(rw["source"] == "/editor/:id" and rw["destination"] == "/editor.html" for rw in vercel_cfg["rewrites"])
+
+
+def test_cloudflare_proxy_headers_produce_https_signed_audio_url(tmp_path: Path):
+    application = audixa_app.create_app(
+        {
+            "TESTING": True,
+            "TRUST_PROXY": True,
+            "ALLOW_LEGACY_LOCAL": False,
+            "ALLOWED_ORIGINS": {"https://audixa.vercel.app"},
+            "DB_PATH": tmp_path / "proxy.db",
+            "MEDIA_DIR": tmp_path / "processed",
+            "UPLOAD_DIR": tmp_path / "uploads",
+            "CACHE_DIR": tmp_path / "cache",
+            "MAX_FILE_BYTES": 80 * 1024 * 1024,
+        }
+    )
+    try:
+        client = application.test_client()
+        cf_headers = {
+            "Origin": "https://audixa.vercel.app",
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "demo-audixa.trycloudflare.com",
+        }
+        sess = client.post("/api/session", headers=cf_headers)
+        assert sess.status_code == 200
+        sess_json = sess.get_json()
+        assert sess_json["max_file_bytes"] == 80 * 1024 * 1024
+        tok = sess_json["session_token"]
+
+        auth_cf = {**cf_headers, "X-Audixa-Session": tok}
+        with Path("samples/demo_speech.mp3").open("rb") as fh:
+            up = client.post(
+                "/upload",
+                headers=auth_cf,
+                data={"file": (fh, "cf_demo.mp3"), "language": "en", "mode": "speech"},
+                content_type="multipart/form-data",
+            )
+        assert up.status_code == 202
+        tid = up.get_json()["id"]
+        assert _poll_until_done(client, tid, headers=auth_cf)["status"] == "completed"
+
+        tr = client.get(f"/api/transcript/{tid}", headers=auth_cf).get_json()
+        assert tr["audio_url"].startswith("https://demo-audixa.trycloudflare.com/api/audio/")
+        assert "mt=" in tr["audio_url"]
+
+        # Playback works via scoped ?mt= HTTP 206 even when source MP3 lives in separate uploads/ folder
+        rel_audio = "/api/audio/" + tr["audio_url"].split("/api/audio/")[1]
+        range_resp = client.get(rel_audio, headers={"Range": "bytes=0-255"})
+        assert range_resp.status_code == 206
+        range_resp.close()
+
+        # Delete cleans up both uploads/<id> and processed/<id>
+        assert (tmp_path / "uploads" / tid).exists()
+        assert (tmp_path / "processed" / tid).exists()
+        assert client.delete(f"/api/transcript/{tid}", headers=auth_cf).status_code == 204
+        assert not (tmp_path / "uploads" / tid).exists()
+        assert not (tmp_path / "processed" / tid).exists()
+    finally:
+        application.extensions["audixa_executor"].shutdown(wait=True)
+

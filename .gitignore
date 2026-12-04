@@ -17,6 +17,9 @@ models/
 
 # Runtime SQLite database, uploads, media, and caches
 data/
+demo_data/
+demo_secret*
+.secret_key*
 *.db
 *.db-wal
 *.db-shm

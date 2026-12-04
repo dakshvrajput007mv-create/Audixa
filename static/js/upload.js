@@ -3,12 +3,12 @@ import {
   apiUrl,
   editorUrlFor,
   ensureSession,
+  getMaxFileBytes,
   getSessionToken,
   saveSessionToken,
 } from "./api.js";
 
 const ALLOWED_EXTENSIONS = new Set([".mp3", ".wav", ".mp4", ".m4a", ".aac", ".flac", ".ogg"]);
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const ACTIVE_JOB_KEY = "audixa_active_job";
 
 const LANGUAGE_LABELS = {
@@ -141,9 +141,11 @@ function validateAndSelectFile(file) {
     return;
   }
 
-  if (file.size > MAX_FILE_BYTES) {
+  const maxBytes = getMaxFileBytes();
+  if (file.size > maxBytes) {
     clearSelectedFile();
-    showUploadError("Selected file exceeds the 100 MiB size limit.");
+    const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    showUploadError(`Selected file exceeds the ${maxMb} MiB size limit.`);
     return;
   }
 
@@ -749,6 +751,11 @@ if (initialToggleBtn) {
 // Initial hydration
 (async function initUploadPortal() {
   await ensureSession().catch(() => {});
+  const maxMb = Math.max(1, Math.round(getMaxFileBytes() / (1024 * 1024)));
+  const limitNoteEl = document.querySelector(".limit-note");
+  if (limitNoteEl && maxMb !== 100) {
+    limitNoteEl.textContent = `Max ${maxMb} MiB • Up to 60 minutes`;
+  }
   await refreshHistory();
 
   const urlParams = new URLSearchParams(window.location.search);

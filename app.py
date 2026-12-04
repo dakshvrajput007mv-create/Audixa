@@ -92,6 +92,7 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
         or (data_dir / "audixa.db")
     )
     media_dir = Path(os.environ.get("AUDIXA_MEDIA_DIR", data_dir / "media"))
+    upload_dir = Path(os.environ.get("AUDIXA_UPLOAD_DIR", media_dir))
     cache_dir = Path(os.environ.get("AUDIXA_CACHE_DIR", data_dir / "cache"))
     model_dir = transcriber.resolve_model_dir()
     max_file_bytes = int(os.environ.get("AUDIXA_MAX_FILE_BYTES", audio_processor.MAX_FILE_BYTES))
@@ -100,6 +101,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
     auto_download_model = os.environ.get("AUDIXA_AUTO_DOWNLOAD_MODEL", "1" if is_prod else "0") in ("1", "true", "yes")
     allow_legacy_raw = os.environ.get("AUDIXA_ALLOW_LEGACY_LOCAL", "0" if is_prod else "1")
     allow_legacy_local = allow_legacy_raw in ("1", "true", "yes")
+    trust_proxy = is_prod or (os.environ.get("AUDIXA_TRUST_PROXY", "0") in ("1", "true", "yes"))
+    public_base_url = os.environ.get("AUDIXA_PUBLIC_BASE_URL", "").strip().rstrip("/")
 
     allowed_origins = security.parse_allowed_origins(os.environ.get("AUDIXA_ALLOWED_ORIGINS"))
     secret_key = security.resolve_secret_key(
@@ -111,9 +114,12 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
     app.config.update(
         AUDIXA_ENV=audixa_env,
         IS_PRODUCTION=is_prod,
+        TRUST_PROXY=trust_proxy,
+        PUBLIC_BASE_URL=public_base_url,
         DATA_DIR=data_dir,
         DB_PATH=db_path,
         MEDIA_DIR=media_dir,
+        UPLOAD_DIR=upload_dir,
         CACHE_DIR=cache_dir,
         MODEL_DIR=model_dir,
         SECRET_KEY=secret_key,
@@ -136,16 +142,18 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
         app.config.update(overrides)
 
     app.json.ensure_ascii = False
-    if is_prod:
+    if bool(app.config.get("TRUST_PROXY", False)):
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # type: ignore[method-assign]
 
     resolved_db: Path = Path(app.config["DB_PATH"])
     resolved_media: Path = Path(app.config["MEDIA_DIR"])
+    resolved_upload: Path = Path(overrides.get("UPLOAD_DIR", app.config["MEDIA_DIR"] if "MEDIA_DIR" in overrides else app.config["UPLOAD_DIR"]))
     resolved_cache: Path = Path(app.config["CACHE_DIR"])
     resolved_model: Path = Path(app.config["MODEL_DIR"])
     resolved_secret: str = str(app.config["SECRET_KEY"])
 
     resolved_media.mkdir(parents=True, exist_ok=True)
+    resolved_upload.mkdir(parents=True, exist_ok=True)
     resolved_cache.mkdir(parents=True, exist_ok=True)
     db.init_db(resolved_db)
     interrupted = db.mark_interrupted_jobs_failed(resolved_db)
@@ -169,6 +177,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
                 continue
             db.delete_transcript(resolved_db, tid)
             audio_processor.delete_media_dir(resolved_media, tid)
+            if resolved_upload != resolved_media:
+                audio_processor.delete_media_dir(resolved_upload, tid)
             removed += 1
         if removed:
             logger.info("Cleaned up %d expired recording(s) older than %.1fh.", removed, hours)
@@ -292,7 +302,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
     ) -> None:
         """Background worker function receiving only immutable values."""
         job_media_dir = audio_processor.resolve_media_dir(resolved_media, transcript_id)
-        source_path = audio_processor.find_source_file(job_media_dir)
+        job_upload_dir = audio_processor.resolve_media_dir(resolved_upload, transcript_id)
+        source_path = audio_processor.find_source_file(job_upload_dir) or audio_processor.find_source_file(job_media_dir)
         if source_path is None:
             db.update_transcript_status(
                 resolved_db,
@@ -466,7 +477,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
 
     @app.errorhandler(RequestEntityTooLarge)
     def handle_file_too_large(_err):
-        return _api_error(413, "payload_too_large", "File exceeds the 100 MiB upload limit.")
+        max_mb = max(1, int(app.config["MAX_FILE_BYTES"]) // (1024 * 1024))
+        return _api_error(413, "payload_too_large", f"File exceeds the {max_mb} MiB upload limit.")
 
     @app.errorhandler(500)
     def handle_internal_error(_err):
@@ -482,6 +494,7 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
             {
                 "status": "ok",
                 "active_jobs": db.count_active_jobs(resolved_db),
+                "max_file_bytes": int(app.config["MAX_FILE_BYTES"]),
                 **model_info,
             }
         )
@@ -504,7 +517,15 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
         if sid is None or invalid_header:
             sid = str(uuid.uuid4())
         token = security.sign_session_token(resolved_secret, sid)
-        resp = make_response(jsonify({"session_token": token, "session_ready": True}))
+        resp = make_response(
+            jsonify(
+                {
+                    "session_token": token,
+                    "session_ready": True,
+                    "max_file_bytes": int(app.config["MAX_FILE_BYTES"]),
+                }
+            )
+        )
         _set_session_cookie(resp, sid)
         return resp
 
@@ -585,12 +606,16 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
 
         cleanup_expired_recordings()
         max_storage = int(app.config.get("MAX_STORAGE_BYTES", 0) or 0)
-        if max_storage > 0 and audio_processor.get_directory_size_bytes(resolved_media) >= max_storage:
-            return _api_error(
-                507,
-                "insufficient_storage",
-                "Server media storage limit reached. Please delete old recordings and retry.",
-            )
+        if max_storage > 0:
+            used_bytes = audio_processor.get_directory_size_bytes(resolved_media)
+            if resolved_upload != resolved_media:
+                used_bytes += audio_processor.get_directory_size_bytes(resolved_upload)
+            if used_bytes >= max_storage:
+                return _api_error(
+                    507,
+                    "insufficient_storage",
+                    "Server media storage limit reached. Please delete old recordings and retry.",
+                )
 
         if db.count_active_jobs(resolved_db) >= MAX_QUEUE_JOBS:
             return _api_error(
@@ -602,27 +627,35 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
         transcript_id = str(uuid.uuid4())
         ext = Path(original_name).suffix.lower()
         job_media_dir = audio_processor.resolve_media_dir(resolved_media, transcript_id)
+        job_upload_dir = audio_processor.resolve_media_dir(resolved_upload, transcript_id)
         job_media_dir.mkdir(parents=True, exist_ok=True)
-        source_path = job_media_dir / f"source{ext}"
+        job_upload_dir.mkdir(parents=True, exist_ok=True)
+        source_path = job_upload_dir / f"source{ext}"
+
+        def _cleanup_failed_upload() -> None:
+            audio_processor.delete_media_dir(resolved_media, transcript_id)
+            if resolved_upload != resolved_media:
+                audio_processor.delete_media_dir(resolved_upload, transcript_id)
 
         try:
             uploaded.save(str(source_path))
             size_bytes = source_path.stat().st_size if source_path.is_file() else 0
             if size_bytes <= 0:
-                audio_processor.delete_media_dir(resolved_media, transcript_id)
+                _cleanup_failed_upload()
                 return _api_error(400, "invalid_input", "Uploaded file is empty.")
             if size_bytes > int(app.config["MAX_FILE_BYTES"]):
-                audio_processor.delete_media_dir(resolved_media, transcript_id)
-                return _api_error(413, "payload_too_large", "File exceeds the 100 MiB upload limit.")
+                _cleanup_failed_upload()
+                max_mb = max(1, int(app.config["MAX_FILE_BYTES"]) // (1024 * 1024))
+                return _api_error(413, "payload_too_large", f"File exceeds the {max_mb} MiB upload limit.")
 
             duration = audio_processor.probe_audio(source_path)
         except audio_processor.MediaValidationError as exc:
-            audio_processor.delete_media_dir(resolved_media, transcript_id)
+            _cleanup_failed_upload()
             code = "invalid_input" if exc.status_code == 400 else "unsupported_media"
             return _api_error(exc.status_code, code, str(exc))
         except Exception:
             logger.exception("Upload validation failed")
-            audio_processor.delete_media_dir(resolved_media, transcript_id)
+            _cleanup_failed_upload()
             return _api_error(500, "internal_error", "Could not inspect the uploaded file.")
 
         display_name = Path(original_name).name[:255]
@@ -710,7 +743,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
             )
 
         job_media_dir = audio_processor.resolve_media_dir(resolved_media, transcript_id)
-        if audio_processor.find_source_file(job_media_dir) is None:
+        job_upload_dir = audio_processor.resolve_media_dir(resolved_upload, transcript_id)
+        if audio_processor.find_source_file(job_upload_dir) is None and audio_processor.find_source_file(job_media_dir) is None:
             return _api_error(
                 409,
                 "conflict",
@@ -756,6 +790,15 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
             transcript["owner_session_id"],
             transcript_id,
         )
+        public_base = str(app.config.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if public_base:
+            audio_url = f"{public_base}/api/audio/{transcript_id}?mt={media_token}"
+        elif request.scheme == "https" or forwarded_proto == "https":
+            audio_url = url_for("serve_audio", transcript_id=transcript_id, mt=media_token, _external=True, _scheme="https")
+        else:
+            audio_url = url_for("serve_audio", transcript_id=transcript_id, mt=media_token)
+
         return jsonify(
             {
                 "id": transcript["id"],
@@ -765,7 +808,7 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
                 "detected_language": transcript["detected_language"],
                 "mode": transcript["mode"],
                 "status": transcript["status"],
-                "audio_url": url_for("serve_audio", transcript_id=transcript_id, mt=media_token),
+                "audio_url": audio_url,
                 "peaks": peaks,
                 "segments": transcript["segments"],
                 "chapters": transcript["chapters"],
@@ -815,7 +858,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
             return _api_error(401, "unauthorized", "Valid authorization required.")
 
         job_media_dir = audio_processor.resolve_media_dir(resolved_media, transcript_id)
-        playback = audio_processor.get_playback_file(job_media_dir)
+        job_upload_dir = audio_processor.resolve_media_dir(resolved_upload, transcript_id)
+        playback = audio_processor.get_playback_file(job_media_dir) or audio_processor.get_playback_file(job_upload_dir)
         if playback is None:
             return _api_error(404, "not_found", "Playback audio file is missing.")
         playback_path, mimetype = playback
@@ -954,6 +998,8 @@ def create_app(config_overrides: dict[str, Any] | None = None) -> Flask:
 
         db.delete_transcript(resolved_db, transcript_id)
         audio_processor.delete_media_dir(resolved_media, transcript_id)
+        if resolved_upload != resolved_media:
+            audio_processor.delete_media_dir(resolved_upload, transcript_id)
         return ("", 204)
 
     return app
